@@ -1,0 +1,288 @@
+package agent
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"agent-watch/internal/config"
+	"agent-watch/internal/persona"
+	"agent-watch/internal/tmux"
+	"agent-watch/internal/tmux/tmuxtest"
+)
+
+func setup(t *testing.T, team string) (*Manager, *tmuxtest.Fake) {
+	t.Helper()
+	ps, err := persona.Builtins()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse([]byte("[settings]\nproject = \"acme\"\n"+team), ps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	f := tmuxtest.New()
+	return &Manager{Root: root, Home: filepath.Join(root, ".aw"), Config: cfg, Tmux: f, AwBin: "/bin/aw"}, f
+}
+
+const mainOnlyTeam = "[team]\norchestrator = 1\narchitect = 1\n"
+
+// G1 + G2 + W3
+func TestSpawnRendersPromptAndStartsSession(t *testing.T) {
+	m, f := setup(t, mainOnlyTeam)
+	if err := m.Spawn("orchestrator"); err != nil {
+		t.Fatal(err)
+	}
+	prompt, err := os.ReadFile(filepath.Join(m.Home, "prompts", "orchestrator.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := string(prompt)
+	for _, want := range []string{"You are orchestrator", "acme", "architect (architect)", "orchestrator (orchestrator, you)", "## How this team works"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("prompt missing %q", want)
+		}
+	}
+	if strings.Contains(p, "{{") {
+		t.Error("prompt has unrendered template markers")
+	}
+	if len(f.Created) != 1 {
+		t.Fatalf("created %d sessions", len(f.Created))
+	}
+	c := f.Created[0]
+	if c.Name != "aw-orchestrator" || c.Dir != m.Root || c.Env["AW_AGENT"] != "orchestrator" ||
+		c.Env["AW_PERSONA"] != "orchestrator" || c.Env["AW_HOME"] != m.Home {
+		t.Fatalf("session: %+v", c)
+	}
+	if !strings.Contains(c.Cmd, "--disallowedTools") || !strings.Contains(c.Cmd, filepath.Join(m.Home, "prompts", "orchestrator.md")) {
+		t.Fatalf("cmd: %s", c.Cmd)
+	}
+	if _, err := os.Stat(filepath.Join(m.Home, "state", "orchestrator.settings.json")); err != nil {
+		t.Fatalf("settings file: %v", err)
+	}
+}
+
+// W3 with cwd override
+func TestMainWorkspaceUsesAgentCwd(t *testing.T) {
+	m, f := setup(t, "[[agent]]\nname = \"ops\"\npersona = \"devops\"\ncwd = \"infra\"\n")
+	os.MkdirAll(filepath.Join(m.Root, "infra"), 0o755)
+	if err := m.Spawn("ops"); err != nil {
+		t.Fatal(err)
+	}
+	if f.Created[0].Dir != filepath.Join(m.Root, "infra") {
+		t.Fatalf("dir = %s", f.Created[0].Dir)
+	}
+}
+
+// G3 + G3b
+func TestSpawnRunningAndDead(t *testing.T) {
+	m, f := setup(t, mainOnlyTeam)
+	if err := m.Spawn("architect"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Spawn("architect"); !errors.Is(err, ErrRunning) {
+		t.Fatalf("want ErrRunning, got %v", err)
+	}
+	f.Sessions["aw-architect"].Dead = true
+	if err := m.Spawn("architect"); err != nil {
+		t.Fatalf("dead session should be replaced: %v", err)
+	}
+	if len(f.Killed) != 1 || len(f.Created) != 2 {
+		t.Fatalf("killed %v created %d", f.Killed, len(f.Created))
+	}
+}
+
+// G7
+func TestSpawnUnknownAgent(t *testing.T) {
+	m, f := setup(t, mainOnlyTeam)
+	if err := m.Spawn("ghost"); err == nil || !strings.Contains(err.Error(), "ghost") {
+		t.Fatalf("want error naming ghost, got %v", err)
+	}
+	if len(f.Created) != 0 {
+		t.Fatal("tmux should not be called")
+	}
+}
+
+// G4
+func TestUpAndDown(t *testing.T) {
+	m, f := setup(t, mainOnlyTeam)
+	if err := m.Spawn("architect"); err != nil {
+		t.Fatal(err)
+	}
+	f.Sessions["user-session"] = &tmux.Session{Name: "user-session"}
+	started, err := m.Up()
+	if err != nil || strings.Join(started, ",") != "orchestrator" {
+		t.Fatalf("Up started %v, %v", started, err)
+	}
+	stopped, err := m.Down()
+	if err != nil || strings.Join(stopped, ",") != "architect,orchestrator" {
+		t.Fatalf("Down stopped %v, %v", stopped, err)
+	}
+	if !f.HasSession("user-session") {
+		t.Fatal("Down must not kill non-aw sessions")
+	}
+}
+
+// G5
+func TestStatus(t *testing.T) {
+	m, f := setup(t, mainOnlyTeam)
+	for _, a := range []string{"architect", "orchestrator"} {
+		if err := m.Spawn(a); err != nil {
+			t.Fatalf("setup: Spawn(%s): %v", a, err)
+		}
+	}
+	f.Sessions["aw-old-agent"] = &tmux.Session{Name: "aw-old-agent", Dead: true, ExitStatus: 1}
+	f.Sessions["aw-orchestrator"].Dead = true
+	f.Sessions["aw-orchestrator"].ExitStatus = 2
+
+	st, err := m.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]Status{}
+	for _, s := range st {
+		got[s.Agent] = s
+	}
+	if got["architect"].State != Running || got["architect"].Persona != "architect" {
+		t.Errorf("architect: %+v", got["architect"])
+	}
+	if got["orchestrator"].State != Exited || got["orchestrator"].ExitStatus != 2 {
+		t.Errorf("orchestrator: %+v", got["orchestrator"])
+	}
+	if got["old-agent"].State != Orphan {
+		t.Errorf("old-agent: %+v", got["old-agent"])
+	}
+	if len(st) != 3 {
+		t.Errorf("want 3 statuses, got %+v", st)
+	}
+
+	m2, _ := setup(t, mainOnlyTeam)
+	st2, _ := m2.Status()
+	if len(st2) != 2 || st2[0].State != Stopped {
+		t.Errorf("fresh team should be stopped: %+v", st2)
+	}
+}
+
+// --- git worktrees (real git) ---
+
+func gitRepo(t *testing.T, root string) {
+	t.Helper()
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"},
+	} {
+		if out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+}
+
+func needGit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test (-short)")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	t.Parallel()
+}
+
+// W1
+func TestWorktreeWorkspace(t *testing.T) {
+	needGit(t)
+	m, f := setup(t, "[team]\nbuilder = 1\n")
+	gitRepo(t, m.Root)
+	if err := m.Spawn("builder"); err != nil {
+		t.Fatal(err)
+	}
+	ws := filepath.Join(m.Home, "worktrees", "builder")
+	if f.Created[0].Dir != ws {
+		t.Fatalf("dir = %s, want %s", f.Created[0].Dir, ws)
+	}
+	out, err := exec.Command("git", "-C", ws, "branch", "--show-current").Output()
+	if err != nil || strings.TrimSpace(string(out)) != "aw/builder/base" {
+		t.Fatalf("branch: %q %v", out, err)
+	}
+	prompt, _ := os.ReadFile(filepath.Join(m.Home, "prompts", "builder.md"))
+	if !strings.Contains(string(prompt), "aw/builder/base") || !strings.Contains(string(prompt), ws) {
+		t.Errorf("prompt should mention branch and workspace")
+	}
+	// second spawn after kill reuses the worktree
+	f.Kill("aw-builder")
+	if err := m.Spawn("builder"); err != nil {
+		t.Fatalf("respawn with existing worktree: %v", err)
+	}
+}
+
+// W2
+func TestWorktreeNeedsGit(t *testing.T) {
+	needGit(t)
+	m, _ := setup(t, "[team]\nbuilder = 1\n")
+	if err := m.Spawn("builder"); err == nil || !strings.Contains(err.Error(), "git") {
+		t.Fatalf("want git error, got %v", err)
+	}
+}
+
+// G6: end to end with real tmux and the shell runtime.
+func TestIntegrationShellAgent(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test (-short)")
+	}
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	t.Parallel()
+	ps, _ := persona.Builtins()
+	sh := *ps["architect"]
+	sh.Runtime = "shell"
+	ps["architect"] = &sh
+	cfg, err := config.Parse([]byte("[team]\narchitect = 1\n[[agent]]\nname = \"architect\"\ncmd = \"bash --norc --noprofile\"\n"), ps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 4)
+	rand.Read(b)
+	tc := tmux.New("aw-test-" + hex.EncodeToString(b))
+	t.Cleanup(func() { exec.Command("tmux", "-L", tc.Socket, "kill-server").Run() })
+	root := t.TempDir()
+	m := &Manager{Root: root, Home: filepath.Join(root, ".aw"), Config: cfg, Tmux: tc, AwBin: "aw"}
+
+	if _, err := m.Up(); err != nil {
+		t.Fatal(err)
+	}
+	tc.SendText("aw-architect", "echo \"$AW_AGENT|$AW_PERSONA|$(head -c 30 $AW_PERSONA_PROMPT)\"")
+	var out string
+	for i := 0; i < 50 && !strings.Contains(out, "architect|architect|You are architect"); i++ {
+		time.Sleep(100 * time.Millisecond)
+		out, _ = tc.Capture("aw-architect", 20, false)
+	}
+	if !strings.Contains(out, "architect|architect|You are architect") {
+		t.Fatalf("pane output:\n%s", out)
+	}
+	if stopped, err := m.Down(); err != nil || len(stopped) != 1 {
+		t.Fatalf("Down: %v %v", stopped, err)
+	}
+}
+
+// W4 (test-after, cycle 3b coverage review): missing cwd is a clear error; workspace "none" gets a scratch dir.
+func TestWorkspaceEdgeCases(t *testing.T) {
+	m, _ := setup(t, "[[agent]]\nname = \"ops\"\npersona = \"devops\"\ncwd = \"nope\"\n")
+	if err := m.Spawn("ops"); err == nil || !strings.Contains(err.Error(), "nope") {
+		t.Fatalf("want error naming missing cwd, got %v", err)
+	}
+	p, _ := persona.Parse([]byte("---\nname: scribe\nworkspace: none\n---\n{{.Workspace}}\n"))
+	dir, err := m.Workspace(&config.Agent{Name: "scribe", Persona: p})
+	if err != nil || dir != filepath.Join(m.Home, "scratch", "scribe") {
+		t.Fatalf("none workspace: %s %v", dir, err)
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		t.Fatalf("scratch dir not created: %v", err)
+	}
+}

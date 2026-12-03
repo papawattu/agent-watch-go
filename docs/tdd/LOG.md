@@ -176,3 +176,19 @@ runtime
 
 ---
 
+## Cycle 3b: `internal/agent`, plan as above (G1–G6, W1–W3), plus
+- G3b Spawn when the session exists but is **dead** → the dead session is replaced (restart), not `ErrRunning`.
+- G7 Hostile input: an agent name that isn't in the config → error naming it; tmux is not called.
+
+### Cycle 3b results
+- **Red:** 9 failures, plus a panic. This time the panic came from the **test**: `TestStatus` ignored the error from its setup `Spawn` and then dereferenced a session that was never created. Fixed the test so setup steps are checked with `t.Fatalf`. After that, 9 clean assertion failures.
+- **Green:** `agent.Manager`: Spawn (render prompt with roster + protocol, runtime adapter, write files, AW_* env, replace dead sessions), Workspace (main/cwd, git worktree on `aw/<agent>/base` with reuse, `none` scratch), Up/Down (only `aw-*` sessions), Status (running / exited / stopped / orphan). All green on the first run, including real git worktrees and an end-to-end shell agent on real tmux.
+- **Refactor:** extracted `prepare()` from `Spawn`. Added **W4** (missing `cwd` → clear error; `none` workspace) after the code, because coverage showed `Workspace` at 62%.
+- **Retro:**
+  - ✅ The in-memory fake tmux made Up/Down/Status tests trivial and fast. The one real-tmux test (G6) checks that the parts actually fit together.
+  - ✅ Asserting on the *rendered prompt text* ("orchestrator (orchestrator, you)") caught nothing new but documents the prompt contract.
+  - ❌ Setup steps whose errors were ignored → a panic instead of a clear failure. **Rule 9: every setup call in a test checks its error.**
+  - ⚠️ The fake tmux lives in a `_test.go` file, so the CLI cycle can't reuse it. → move it to `internal/tmux/tmuxtest`.
+
+---
+
