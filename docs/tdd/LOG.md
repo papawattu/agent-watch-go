@@ -127,3 +127,52 @@ Didn't go well
 
 ---
 
+## Cycle 3a: `internal/tmux` + `internal/runtime`
+
+### Plan
+tmux: happy path (fake runner)
+- T1 Every command starts with `-L <socket>`. `NewSession` passes `-d -s aw-<name> -c <dir>`, then `-e K=V` for each env var in sorted order, then the command string last.
+- T3 `ListSessions` parses the tab-separated `-F` output into {Name, Dead, ExitStatus, Activity, PID}.
+
+tmux: edge and hostile input
+- T2 `SendText` uses `send-keys -l -- <text>` as a single argv element, then a separate `send-keys Enter`. Text such as `C-c`, `;` or `-t x` is sent literally.
+- T3b "no server running" / "error connecting" → empty list, not an error.
+- T7 Session names are checked with `names.Valid` before tmux is called.
+
+tmux: integration (real tmux, temp socket, parallel)
+- T4 Spawn `bash` with env, `SendText "echo $AW_AGENT"` → `Capture` shows the value.
+- T5 `sh -c 'exit 3'` with remain-on-exit → Dead=true, ExitStatus=3.
+- T6 `Kill` → `HasSession` false.
+
+runtime
+- R1 claude-code: `claude --model M --append-system-prompt-file P --settings S`. Readonly personas add `--disallowedTools Edit,Write,NotebookEdit`. `agent.cmd` replaces `claude`, and the flags are still added.
+- R2 The settings JSON is valid and has hooks: UserPromptSubmit → `aw status busy`, Stop → `aw status idle`, Notification → `aw status waiting`.
+- R3 shell adapter: runs `bash`, with `AW_PERSONA_PROMPT=<path>` in the env.
+- R4 Unknown runtime → error naming it.
+- R5 (rule 6) Model `x; touch pwned` and a prompt path containing spaces and quotes: the command string, when run by `sh`, gives exactly the original argv.
+
+## Cycle 3b: `internal/agent` (spawn, up/down, status) + worktrees
+
+### Plan
+- G1 Spawn writes `.aw/prompts/<agent>.md`, rendered with the roster (every agent + persona) and the mail protocol, with no `{{` left.
+- G2 Spawn calls tmux NewSession `aw-<name>` with `AW_AGENT`, `AW_PERSONA`, `AW_HOME`, and cwd = the workspace.
+- W3 A `main` workspace → `<root>/<agent.cwd>`.
+- W1 A `worktree` workspace in a git repo → `git worktree add -B aw/<agent>/base .aw/worktrees/<agent>`. A second spawn reuses it.
+- W2 A worktree persona when the root isn't a git repo → error mentioning git.
+- G3 Spawn when the session is already running → `ErrRunning`.
+- G4 `Up` starts only the missing agents (running ones untouched); `Down` kills only `aw-*` sessions on our socket.
+- G5 `Status` merges config with tmux: running / exited(code) / stopped; an orphan session that isn't in the config is reported as such.
+- G6 (integration) shell-runtime agent end to end: Up → env visible in the pane → Down.
+
+### Cycle 3a results
+- **Red:** 11 assertion failures. The integration tests **panicked**, because the stub `New()` returned nil, and the panic hid the other tests' results.
+- **Green:** `tmux` (private socket, `remain-on-exit` set in the same command queue as `new-session`, literal `send-keys -l --`, "no server" treated as empty) and `runtime` (claude-code: `--model`, `--append-system-prompt-file`, `--settings` with status hooks, `--disallowedTools` for readonly personas; shell). All green on the first run. Checked with `-v` that the 3 real-tmux tests run, and that they skip under `-short`.
+- **Refactor:** the runner's error message read `args[2]` (would crash on short args) → now joins all the args. `readonlyDenied` → const.
+- **Retro:**
+  - ✅ The R5 real-`sh` test (rule 6) gives real confidence that shell quoting is safe. It's much better than comparing strings.
+  - ✅ Using `--settings` for hooks means we don't write into the user's `.claude/` directory. Changed from the plan after checking `claude --help`, *before* writing the tests.
+  - ⚠️ T1 asserts the exact argv, so it's brittle. Accepted, because the argv *is* the contract with tmux, but there's only one such test.
+  - ❌ A stub returning nil turned red into a crash. **Rule 8: stubs return usable zero values (non-nil structs, empty slices), never nil pointers.**
+
+---
+

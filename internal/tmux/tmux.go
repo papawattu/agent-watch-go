@@ -1,0 +1,169 @@
+// Package tmux drives a private tmux server (tmux -L <socket>) for agent sessions.
+package tmux
+
+import (
+	"bytes"
+	"fmt"
+	"os/exec"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"agent-watch/internal/names"
+)
+
+// Runner runs the tmux binary with args and returns stdout.
+type Runner interface {
+	Run(args ...string) (string, error)
+}
+
+// ExecRunner runs the real tmux binary.
+type ExecRunner struct{ Bin string }
+
+func (e ExecRunner) Run(args ...string) (string, error) {
+	bin := e.Bin
+	if bin == "" {
+		bin = "tmux"
+	}
+	var out, stderr bytes.Buffer
+	cmd := exec.Command(bin, args...)
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Run(); err != nil {
+		return out.String(), fmt.Errorf("tmux %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return out.String(), nil
+}
+
+// Client talks to one tmux server, selected by socket name.
+type Client struct {
+	Socket string
+	R      Runner
+}
+
+// Session is one agent session as tmux reports it.
+type Session struct {
+	Name       string
+	Dead       bool
+	ExitStatus int
+	Activity   time.Time
+	PID        int
+}
+
+const prefix = "aw-"
+
+// New returns a client for the real tmux on the given socket name.
+func New(socket string) *Client { return &Client{Socket: socket, R: ExecRunner{}} }
+
+// SessionName is the tmux session name for an agent.
+func SessionName(agent string) string { return prefix + agent }
+
+// AgentName is the inverse of SessionName ("" if name is not an agent session).
+func AgentName(session string) string {
+	if a, ok := strings.CutPrefix(session, prefix); ok && names.Valid(a) == nil {
+		return a
+	}
+	return ""
+}
+
+func checkSession(name string) error {
+	if AgentName(name) == "" {
+		return fmt.Errorf("invalid session name %q (want %s<agent>)", name, prefix)
+	}
+	return nil
+}
+
+func (c *Client) run(args ...string) (string, error) {
+	return c.R.Run(append([]string{"-L", c.Socket}, args...)...)
+}
+
+// NewSession starts cmd (a shell command string) in a detached session. Dead panes are kept
+// (remain-on-exit) so a crashed agent stays visible with its exit status.
+func (c *Client) NewSession(name, dir string, env map[string]string, cmd string) error {
+	if err := checkSession(name); err != nil {
+		return err
+	}
+	args := []string{"new-session", "-d", "-s", name, "-c", dir, "-x", "200", "-y", "50"}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		args = append(args, "-e", k+"="+env[k])
+	}
+	// Set remain-on-exit in the same command queue, before a fast-exiting command can be reaped.
+	args = append(args, cmd, ";", "set-option", "-w", "-t", name, "remain-on-exit", "on")
+	_, err := c.run(args...)
+	return err
+}
+
+// HasSession reports whether the session exists.
+func (c *Client) HasSession(name string) bool {
+	if checkSession(name) != nil {
+		return false
+	}
+	_, err := c.run("has-session", "-t", "="+name)
+	return err == nil
+}
+
+const listFormat = "#{session_name}\t#{pane_dead}\t#{pane_dead_status}\t#{session_activity}\t#{pane_pid}"
+
+// ListSessions returns every session on the server; none if the server isn't running.
+func (c *Client) ListSessions() ([]Session, error) {
+	out, err := c.run("list-sessions", "-F", listFormat)
+	if err != nil {
+		if msg := err.Error(); strings.Contains(msg, "no server running") || strings.Contains(msg, "error connecting") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var ss []Session
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) != 5 {
+			continue
+		}
+		s := Session{Name: f[0], Dead: f[1] == "1"}
+		s.ExitStatus, _ = strconv.Atoi(f[2])
+		if sec, err := strconv.ParseInt(f[3], 10, 64); err == nil {
+			s.Activity = time.Unix(sec, 0)
+		}
+		s.PID, _ = strconv.Atoi(f[4])
+		ss = append(ss, s)
+	}
+	return ss, nil
+}
+
+// SendText types text literally into the session, then presses Enter.
+func (c *Client) SendText(name, text string) error {
+	if err := checkSession(name); err != nil {
+		return err
+	}
+	if _, err := c.run("send-keys", "-t", name, "-l", "--", text); err != nil {
+		return err
+	}
+	_, err := c.run("send-keys", "-t", name, "Enter")
+	return err
+}
+
+// Capture returns the last lines of the session's pane, with ANSI colour if ansi is set.
+func (c *Client) Capture(name string, lines int, ansi bool) (string, error) {
+	if err := checkSession(name); err != nil {
+		return "", err
+	}
+	args := []string{"capture-pane", "-p", "-t", name, "-S", strconv.Itoa(-lines)}
+	if ansi {
+		args = append(args, "-e")
+	}
+	return c.run(args...)
+}
+
+// Kill ends the session.
+func (c *Client) Kill(name string) error {
+	if err := checkSession(name); err != nil {
+		return err
+	}
+	_, err := c.run("kill-session", "-t", "="+name)
+	return err
+}
