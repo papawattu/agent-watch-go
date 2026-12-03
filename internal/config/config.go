@@ -1,0 +1,179 @@
+// Package config loads aw.toml and expands the team into agents.
+package config
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+
+	"agent-watch/internal/mail"
+	"agent-watch/internal/names"
+	"agent-watch/internal/persona"
+)
+
+type Settings struct {
+	Project           string `toml:"project"`
+	PollMS            int    `toml:"poll_ms"`
+	Nudge             string `toml:"nudge"` // off | idle | always
+	MaxHops           int    `toml:"max_hops"`
+	IntegrationBranch string `toml:"integration_branch"`
+}
+
+// Agent is one fully resolved team member.
+type Agent struct {
+	Name    string
+	Persona *persona.Persona
+	Cwd     string
+	Model   string // effective model: agent override, else persona default
+	Cmd     string // optional override of the runtime command
+}
+
+type Config struct {
+	Settings Settings
+	Agents   []Agent // sorted by name
+}
+
+type agentSpec struct {
+	Name    string `toml:"name"`
+	Persona string `toml:"persona"`
+	Cwd     string `toml:"cwd"`
+	Model   string `toml:"model"`
+	Cmd     string `toml:"cmd"`
+}
+
+type file struct {
+	Settings Settings       `toml:"settings"`
+	Team     map[string]int `toml:"team"`
+	Agent    []agentSpec    `toml:"agent"`
+}
+
+// Load reads and parses an aw.toml file.
+func Load(path string, personas map[string]*persona.Persona) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	c, err := Parse(data, personas)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return c, nil
+}
+
+// Parse decodes aw.toml content, applies defaults and expands [team] + [[agent]].
+func Parse(data []byte, personas map[string]*persona.Persona) (*Config, error) {
+	var f file
+	md, err := toml.NewDecoder(bytes.NewReader(data)).Decode(&f)
+	if err != nil {
+		return nil, err
+	}
+	if und := md.Undecoded(); len(und) > 0 {
+		keys := make([]string, len(und))
+		for i, k := range und {
+			keys[i] = k.String()
+		}
+		return nil, fmt.Errorf("unknown keys: %s", strings.Join(keys, ", "))
+	}
+	applyDefaults(&f.Settings)
+
+	agents := map[string]*Agent{}
+	newAgent := func(name, personaName string) (*Agent, error) {
+		if err := names.Valid(name); err != nil {
+			return nil, fmt.Errorf("agent: %w", err)
+		}
+		p, ok := personas[personaName]
+		if !ok {
+			return nil, fmt.Errorf("agent %s: unknown persona %q", name, personaName)
+		}
+		return &Agent{Name: name, Persona: p, Cwd: ".", Model: p.Model}, nil
+	}
+
+	for pname, n := range f.Team {
+		if n < 0 {
+			return nil, fmt.Errorf("team: %s count must be >= 0, got %d", pname, n)
+		}
+		for i := 1; i <= n; i++ {
+			name := pname
+			if n > 1 {
+				name = fmt.Sprintf("%s-%d", pname, i)
+			}
+			a, err := newAgent(name, pname)
+			if err != nil {
+				return nil, fmt.Errorf("team: %w", err)
+			}
+			agents[name] = a
+		}
+	}
+
+	seen := map[string]bool{}
+	for _, s := range f.Agent {
+		if seen[s.Name] {
+			return nil, fmt.Errorf("duplicate [[agent]] name %q", s.Name)
+		}
+		seen[s.Name] = true
+		a, exists := agents[s.Name]
+		switch {
+		case exists && s.Persona != "" && s.Persona != a.Persona.Name:
+			return nil, fmt.Errorf("agent %s: persona %q conflicts with [team] persona %q", s.Name, s.Persona, a.Persona.Name)
+		case !exists && s.Persona == "":
+			return nil, fmt.Errorf("agent %s: persona is required (it is not part of [team])", s.Name)
+		case !exists:
+			if a, err = newAgent(s.Name, s.Persona); err != nil {
+				return nil, err
+			}
+			agents[s.Name] = a
+		}
+		if s.Cwd != "" {
+			a.Cwd = s.Cwd
+		}
+		if s.Model != "" {
+			a.Model = s.Model
+		}
+		a.Cmd = s.Cmd
+	}
+
+	c := &Config{Settings: f.Settings}
+	for _, a := range agents {
+		c.Agents = append(c.Agents, *a)
+	}
+	sort.Slice(c.Agents, func(i, j int) bool { return c.Agents[i].Name < c.Agents[j].Name })
+	return c, nil
+}
+
+func applyDefaults(s *Settings) {
+	if s.PollMS == 0 {
+		s.PollMS = 500
+	}
+	if s.Nudge == "" {
+		s.Nudge = "idle"
+	}
+	if s.MaxHops == 0 {
+		s.MaxHops = 10
+	}
+	if s.IntegrationBranch == "" {
+		s.IntegrationBranch = "main"
+	}
+}
+
+// Agent looks up an agent by name.
+func (c *Config) Agent(name string) (*Agent, bool) {
+	for i := range c.Agents {
+		if c.Agents[i].Name == name {
+			return &c.Agents[i], true
+		}
+	}
+	return nil, false
+}
+
+// Directory returns the mail addressing view of the team.
+func (c *Config) Directory() mail.Directory {
+	d := mail.Directory{}
+	for _, a := range c.Agents {
+		d.Agents = append(d.Agents, mail.AgentInfo{Name: a.Name, Persona: a.Persona.Name})
+	}
+	return d
+}

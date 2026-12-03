@@ -1,0 +1,132 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"agent-watch/internal/persona"
+)
+
+func personas(t *testing.T) map[string]*persona.Persona {
+	t.Helper()
+	ps, err := persona.Builtins()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ps
+}
+
+func parse(t *testing.T, doc string) *Config {
+	t.Helper()
+	c, err := Parse([]byte(doc), personas(t))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	return c
+}
+
+func agentNames(c *Config) string {
+	var n []string
+	for _, a := range c.Agents {
+		n = append(n, a.Name)
+	}
+	return strings.Join(n, ",")
+}
+
+// C1
+func TestDefaults(t *testing.T) {
+	c := parse(t, "")
+	if c.Settings.PollMS != 500 || c.Settings.Nudge != "idle" || c.Settings.MaxHops != 10 || c.Settings.IntegrationBranch != "main" {
+		t.Fatalf("defaults: %+v", c.Settings)
+	}
+}
+
+// C2
+func TestTeamExpansion(t *testing.T) {
+	c := parse(t, `
+[team]
+orchestrator = 1
+builder = 2
+qa = 0
+reviewer = 1
+`)
+	if got := agentNames(c); got != "builder-1,builder-2,orchestrator,reviewer" {
+		t.Fatalf("agents = %s", got)
+	}
+	a, ok := c.Agent("builder-2")
+	if !ok || a.Persona.Name != "builder" {
+		t.Fatalf("builder-2: %+v", a)
+	}
+}
+
+// C3 + C6 + C9
+func TestAgentOverridesAndAdditions(t *testing.T) {
+	c := parse(t, `
+[team]
+builder = 2
+
+[[agent]]
+name = "builder-1"
+cwd = "./web"
+model = "claude-opus-5-5"
+
+[[agent]]
+name = "builder-ui"
+persona = "builder"
+`)
+	if got := agentNames(c); got != "builder-1,builder-2,builder-ui" {
+		t.Fatalf("agents = %s", got)
+	}
+	b1, _ := c.Agent("builder-1")
+	if b1.Cwd != "./web" || b1.Model != "claude-opus-5-5" || b1.Persona.Name != "builder" {
+		t.Fatalf("override: %+v", b1)
+	}
+	b2, _ := c.Agent("builder-2")
+	if b2.Model != b2.Persona.Model || b2.Cwd != "." {
+		t.Fatalf("defaults from persona: model=%q cwd=%q", b2.Model, b2.Cwd)
+	}
+}
+
+// C3b, C4, C5, C8
+func TestConfigErrors(t *testing.T) {
+	cases := map[string]struct{ doc, mention string }{
+		"new agent without persona": {"[[agent]]\nname = \"x\"\n", "persona"},
+		"unknown persona in team":   {"[team]\nwizard = 1\n", "wizard"},
+		"unknown persona in agent":  {"[[agent]]\nname = \"x\"\npersona = \"wizard\"\n", "wizard"},
+		"duplicate agent":           {"[[agent]]\nname = \"x\"\npersona = \"qa\"\n[[agent]]\nname = \"x\"\npersona = \"qa\"\n", "duplicate"},
+		"reserved name":             {"[[agent]]\nname = \"human\"\npersona = \"qa\"\n", "human"},
+		"path name":                 {"[[agent]]\nname = \"a/b\"\npersona = \"qa\"\n", "a/b"},
+		"unknown key":               {"[teams]\nqa = 1\n", "teams"},
+		"negative count":            {"[team]\nqa = -1\n", "qa"},
+		"persona conflicts w/ team": {"[team]\nqa = 1\n[[agent]]\nname = \"qa\"\npersona = \"builder\"\n", "conflicts"},
+	}
+	for name, tc := range cases {
+		_, err := Parse([]byte(tc.doc), personas(t))
+		if err == nil || !strings.Contains(err.Error(), tc.mention) {
+			t.Errorf("%s: want error mentioning %q, got %v", name, tc.mention, err)
+		}
+	}
+}
+
+// C7
+func TestDirectory(t *testing.T) {
+	c := parse(t, "[team]\nbuilder = 2\nreviewer = 1\n")
+	got, err := c.Directory().Resolve("reviewer", []string{"@builder"})
+	if err != nil || strings.Join(got, ",") != "builder-1,builder-2" {
+		t.Fatalf("directory: %v %v", got, err)
+	}
+}
+
+func TestLoadFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "aw.toml")
+	os.WriteFile(p, []byte("[settings]\nproject = \"acme\"\n[team]\nqa = 1\n"), 0o644)
+	c, err := Load(p, personas(t))
+	if err != nil || c.Settings.Project != "acme" || agentNames(c) != "qa" {
+		t.Fatalf("Load: %+v %v", c, err)
+	}
+	if _, err := Load(filepath.Join(t.TempDir(), "nope.toml"), personas(t)); err == nil {
+		t.Fatal("missing file should error")
+	}
+}

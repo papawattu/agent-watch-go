@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"agent-watch/internal/names"
 )
 
 // ErrNotFound is returned when no message matches an ID.
@@ -50,10 +52,10 @@ func newID() (string, error) {
 }
 
 func validBox(box string) error {
-	if box == "" || strings.ContainsAny(box, `/\`) || strings.HasPrefix(box, ".") {
-		return fmt.Errorf("invalid mailbox name %q", box)
+	if box == Human {
+		return nil
 	}
-	return nil
+	return names.Valid(box)
 }
 
 // Send resolves recipients, assigns ID and Date, and delivers the message.

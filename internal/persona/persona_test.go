@@ -1,0 +1,178 @@
+package persona
+
+import (
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+)
+
+const builderDoc = `---
+name: builder
+description: Implements tasks
+runtime: claude-code
+model: claude-sonnet-5-5
+workspace: worktree
+writes: ["**"]
+readonly: false
+mail:
+  allow_from: [orchestrator, reviewer]
+  default_to: orchestrator
+capabilities: []
+---
+You are {{.Agent}} ({{.Persona}}) on {{.Project}}.
+Branch {{.Branch}} in {{.Workspace}}.
+{{.Roster}}
+{{.MailProtocol}}
+`
+
+// P1
+func TestParse(t *testing.T) {
+	p, err := Parse([]byte(builderDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != "builder" || p.Runtime != "claude-code" || p.Model != "claude-sonnet-5-5" ||
+		p.Workspace != "worktree" || p.Readonly || strings.Join(p.Writes, ",") != "**" ||
+		strings.Join(p.Mail.AllowFrom, ",") != "orchestrator,reviewer" || p.Mail.DefaultTo != "orchestrator" {
+		t.Fatalf("fields: %+v", p)
+	}
+	if !strings.HasPrefix(p.Body, "You are {{.Agent}}") {
+		t.Fatalf("body: %q", p.Body)
+	}
+}
+
+// P2
+func TestParseValidation(t *testing.T) {
+	cases := map[string]string{
+		"no frontmatter": "just text\n",
+		"no name":        "---\ndescription: x\n---\nbody\n",
+		"bad workspace":  "---\nname: x\nworkspace: cloud\n---\nbody\n",
+		"unterminated":   "---\nname: x\n",
+	}
+	for name, doc := range cases {
+		if _, err := Parse([]byte(doc)); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+	p, err := Parse([]byte("---\nname: x\n---\nbody\n"))
+	if err != nil || p.Runtime != "claude-code" || p.Workspace != "main" {
+		t.Fatalf("defaults: %+v %v", p, err)
+	}
+}
+
+// P6
+func TestParseRejectsBadNames(t *testing.T) {
+	for _, n := range []string{"a/b", ".x", "human"} {
+		_, err := Parse([]byte("---\nname: " + n + "\n---\nbody\n"))
+		if err == nil || !strings.Contains(err.Error(), "invalid name") {
+			t.Errorf("name %q: want 'invalid name' error, got %v", n, err)
+		}
+	}
+}
+
+// P3
+func TestBuiltins(t *testing.T) {
+	ps, err := Builtins()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for n, p := range ps {
+		got = append(got, n)
+		if !strings.Contains(p.Body, "{{.MailProtocol}}") || !strings.Contains(p.Body, "{{.Roster}}") {
+			t.Errorf("%s: body must include {{.MailProtocol}} and {{.Roster}}", n)
+		}
+		if p.Description == "" {
+			t.Errorf("%s: missing description", n)
+		}
+	}
+	sort.Strings(got)
+	want := "architect,builder,devops,orchestrator,product-owner,qa,reviewer"
+	if strings.Join(got, ",") != want {
+		t.Fatalf("builtins = %v, want %s", got, want)
+	}
+}
+
+// P4
+func TestBuiltinPolicy(t *testing.T) {
+	ps, err := Builtins()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"reviewer", "orchestrator", "product-owner"} {
+		if !ps[n].Readonly {
+			t.Errorf("%s should be readonly", n)
+		}
+	}
+	if got := strings.Join(ps["qa"].Writes, ","); got != "tests/e2e/**,tests/integration/**,qa/**" {
+		t.Errorf("qa writes = %s", got)
+	}
+	for n, p := range ps {
+		if p.Has("merge") != (n == "devops") {
+			t.Errorf("%s: merge capability = %v", n, p.Has("merge"))
+		}
+		if p.Has("task.manage") != (n == "orchestrator") {
+			t.Errorf("%s: task.manage = %v", n, p.Has("task.manage"))
+		}
+		if p.Has("task.report") != (n == "qa" || n == "product-owner") {
+			t.Errorf("%s: task.report = %v", n, p.Has("task.report"))
+		}
+		wantWT := n == "builder" || n == "reviewer" || n == "qa"
+		if (p.Workspace == "worktree") != wantWT {
+			t.Errorf("%s: workspace = %s", n, p.Workspace)
+		}
+	}
+}
+
+// P5
+func TestRender(t *testing.T) {
+	p, _ := Parse([]byte(builderDoc))
+	out, err := p.Render(Vars{Agent: "builder-1", Persona: "builder", Project: "acme", Branch: "aw/builder-1/base",
+		Workspace: "/w/b1", Roster: "ROSTER", MailProtocol: "PROTOCOL"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "You are builder-1 (builder) on acme.\nBranch aw/builder-1/base in /w/b1.\nROSTER\nPROTOCOL\n"
+	if out != want {
+		t.Fatalf("render:\n%q\nwant\n%q", out, want)
+	}
+}
+
+// P8
+func TestRenderUnknownFieldFails(t *testing.T) {
+	p, _ := Parse([]byte("---\nname: x\n---\nhello {{.Nope}}\n"))
+	if _, err := p.Render(Vars{}); err == nil || !strings.Contains(err.Error(), "Nope") {
+		t.Fatalf("unknown template field should fail naming it, got %v", err)
+	}
+}
+
+// P7 + P9
+func TestLoadOverridesAndAdds(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, doc string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(doc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("qa.md", "---\nname: qa\ndescription: custom qa\nmodel: m-x\n---\n{{.Roster}}{{.MailProtocol}}\n")
+	write("security.md", "---\nname: security\ndescription: sec\n---\n{{.Roster}}{{.MailProtocol}}\n")
+	write("notes.txt", "ignored, not .md")
+	ps, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ps["qa"].Description != "custom qa" || ps["security"] == nil || ps["builder"] == nil || len(ps) != 8 {
+		t.Fatalf("load result: %d personas, qa=%+v", len(ps), ps["qa"])
+	}
+
+	write("broken.md", "no frontmatter")
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "broken.md") {
+		t.Fatalf("expected error naming broken.md, got %v", err)
+	}
+
+	if ps, err := Load(filepath.Join(dir, "missing")); err != nil || len(ps) != 7 {
+		t.Fatalf("missing dir should give builtins: %d %v", len(ps), err)
+	}
+}

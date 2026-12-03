@@ -1,0 +1,151 @@
+// Package persona loads and renders agent personas: markdown files with YAML frontmatter.
+package persona
+
+import (
+	"bytes"
+	"embed"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"text/template"
+
+	"gopkg.in/yaml.v3"
+
+	"agent-watch/internal/names"
+)
+
+//go:embed builtin/*.md
+var builtinFS embed.FS
+
+//go:embed protocol.md
+var mailProtocol string
+
+// MailProtocol is the shared working agreement rendered into every persona as {{.MailProtocol}}.
+func MailProtocol() string { return mailProtocol }
+
+type Mail struct {
+	AllowFrom []string `yaml:"allow_from"`
+	DefaultTo string   `yaml:"default_to"`
+}
+
+type Persona struct {
+	Name         string   `yaml:"name"`
+	Description  string   `yaml:"description"`
+	Runtime      string   `yaml:"runtime"`
+	Model        string   `yaml:"model"`
+	Workspace    string   `yaml:"workspace"` // main | worktree | none
+	Writes       []string `yaml:"writes"`
+	Readonly     bool     `yaml:"readonly"`
+	Mail         Mail     `yaml:"mail"`
+	Capabilities []string `yaml:"capabilities"`
+	Body         string   `yaml:"-"`
+}
+
+// Vars are the values available to a persona body template.
+type Vars struct{ Agent, Persona, Project, Roster, MailProtocol, Workspace, Branch string }
+
+const delim = "---"
+
+// Parse reads a persona document: "---\n<yaml>\n---\n<body>".
+func Parse(raw []byte) (*Persona, error) {
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	rest, ok := strings.CutPrefix(text, delim+"\n")
+	if !ok {
+		return nil, errors.New("missing frontmatter (file must start with ---)")
+	}
+	front, body, ok := strings.Cut(rest, "\n"+delim+"\n")
+	if !ok {
+		return nil, errors.New("unterminated frontmatter (missing closing ---)")
+	}
+	p := &Persona{}
+	dec := yaml.NewDecoder(strings.NewReader(front))
+	dec.KnownFields(true)
+	if err := dec.Decode(p); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("frontmatter: %w", err)
+	}
+	if err := names.Valid(p.Name); err != nil {
+		return nil, fmt.Errorf("persona: %w", err)
+	}
+	if p.Runtime == "" {
+		p.Runtime = "claude-code"
+	}
+	switch p.Workspace {
+	case "":
+		p.Workspace = "main"
+	case "main", "worktree", "none":
+	default:
+		return nil, fmt.Errorf("persona %s: workspace %q must be main, worktree or none", p.Name, p.Workspace)
+	}
+	p.Body = body
+	return p, nil
+}
+
+// Has reports whether the persona has a capability such as "merge" or "task.manage".
+func (p *Persona) Has(capability string) bool {
+	for _, c := range p.Capabilities {
+		if c == capability {
+			return true
+		}
+	}
+	return false
+}
+
+// Render fills the body template. Unknown fields are an error.
+func (p *Persona) Render(v Vars) (string, error) {
+	t, err := template.New(p.Name).Option("missingkey=error").Parse(p.Body)
+	if err != nil {
+		return "", fmt.Errorf("persona %s: %w", p.Name, err)
+	}
+	var b bytes.Buffer
+	if err := t.Execute(&b, v); err != nil {
+		return "", fmt.Errorf("persona %s: %w", p.Name, err)
+	}
+	return b.String(), nil
+}
+
+// Builtins returns the personas embedded in the binary.
+func Builtins() (map[string]*Persona, error) {
+	sub, _ := fs.Sub(builtinFS, "builtin")
+	return loadFS(sub, map[string]*Persona{})
+}
+
+// BuiltinFiles exposes the raw built-in files (used by `aw init` to copy them).
+func BuiltinFiles() fs.FS {
+	sub, _ := fs.Sub(builtinFS, "builtin")
+	return sub
+}
+
+// Load returns the built-ins, overridden or extended by *.md files in dir (which may not exist).
+func Load(dir string) (map[string]*Persona, error) {
+	ps, err := Builtins()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return ps, nil
+	}
+	return loadFS(os.DirFS(dir), ps)
+}
+
+func loadFS(fsys fs.FS, into map[string]*Persona) (map[string]*Persona, error) {
+	files, err := fs.Glob(fsys, "*.md")
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range files {
+		raw, err := fs.ReadFile(fsys, f)
+		if err != nil {
+			return nil, err
+		}
+		p, err := Parse(raw)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", filepath.Base(f), err)
+		}
+		into[p.Name] = p
+	}
+	return into, nil
+}

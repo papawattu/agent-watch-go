@@ -62,3 +62,68 @@ Didn't go well
 
 ---
 
+## Cycle 2: `internal/persona` + `internal/config` (personas, team expansion)
+
+### Plan
+Persona: happy path
+- P1 Parse frontmatter + body: name, description, runtime, model, workspace, writes, readonly, mail.allow_from, mail.default_to, capabilities; body is the rest.
+- P3 `Builtins()` returns exactly the 7 personas; each parses; each body uses `{{.MailProtocol}}` and `{{.Roster}}`.
+- P4 Built-in policy is as §5.1 says: reviewer/orchestrator/product-owner readonly; qa writes only its test/qa paths; only devops has `merge`; only orchestrator has `task.manage`; qa + product-owner have `task.report`; builder/reviewer/qa use worktrees.
+- P5 Render fills Agent/Persona/Project/Roster/MailProtocol/Workspace/Branch.
+- P7 `Load(dir)`: a file in `.aw/personas/` overrides the built-in with the same name; a new file adds a persona.
+
+Persona: edge and hostile input
+- P2 Missing frontmatter or name → error; workspace not main|worktree|none → error; empty runtime → default `claude-code`.
+- P6 Persona name with `/`, starting with `.`, or equal to `human` → error.
+- P8 Render with an unknown template field (`{{.Nope}}`) → error, not a silent "<no value>".
+- P9 Malformed file in dir → error that names the file.
+
+Config: happy path
+- C1 Load `aw.toml`; settings defaults (poll_ms 500, nudge idle, max_hops 10) when absent.
+- C2 `[team]`: count 1 → name = persona; count 2 → `persona-1`, `persona-2`; count 0 → none; agents sorted by name.
+- C3 `[[agent]]` with an expanded name overrides fields (cwd, model) and keeps the persona; a new name adds an agent.
+- C6 Effective model = agent.model, else persona.model.
+- C7 `Directory()` → `mail.Directory` (bridges to cycle 1).
+
+Config: edge and hostile input
+- C3b `[[agent]]` with a new name and no persona → error.
+- C4 Unknown persona in `[team]` or `[[agent]]` → error naming it.
+- C5 Duplicate `[[agent]]` names → error. Agent names that are invalid (`a/b`, `.x`, `human`, `@team`) → error.
+- C8 Unknown key in aw.toml (typo like `[teams]`) → error naming the key.
+- C9 Same agent reachable two ways: `[team] builder = 2` plus `[[agent]] name="builder-1"`, so builder-1 is overridden, not duplicated (from cycle 1 retro rule 4).
+
+### Red
+- Stubs first (retro rule 1): everything compiled, and **15 tests failed on their assertions**.
+- **False green:** `TestParseRejectsBadNames` and `TestRenderUnknownFieldFails` *passed* against the stubs, because the stubs return errors and the tests only checked `err != nil`.
+
+### Green
+- `names` (one shared naming rule), `persona` (frontmatter parse, `missingkey=error` templates, embedded built-ins + overrides from a directory), `config` (TOML with unknown-key detection, `[team]` expansion, `[[agent]]` overrides).
+- Wrote the 7 built-in persona prompts and the shared `protocol.md`.
+- All tests green on the first full run.
+
+### Refactor
+- Tightened the two false-green tests to assert on the error *content* ("invalid name", "Nope"). They now fail against the stubs.
+- `mail.validBox` now uses `names.Valid` (plus `human`), so there's one naming rule instead of two.
+- Added a test for "`[[agent]]` persona conflicts with `[team]`" (test-after; found in coverage review).
+- Coverage: config 95%, names 100%, persona 86%, mail 87%. Functions below 80%:
+  - mail `Send`/`deliver`/`Reply`/`Read`: only their filesystem-error branches are untested. Faking the FS would cost more than it gains. **Accepted.**
+  - persona `MailProtocol`/`BuiltinFiles`: used by spawn and `aw init` in cycle 3, and covered there.
+
+### Retro
+Went well
+- Stub-first gave a real red, so retro rule 1 worked.
+- The four-row plan (happy / edge / hostile / two-ways) found the naming rules (`human`, `@team`, `a/b`) and the C9 override case *before* coding, not after.
+- Unknown-key detection in TOML comes almost free and catches typos like `[teams]`.
+
+Didn't go well
+- Tests that only check `err != nil` gave a false green against error-returning stubs.
+- `mail.allow_from` uses persona names, agent names and `*`, but nothing defines or tests that. It turned up while writing the persona files. → planned for the watcher/policy cycle.
+- Cycle 1's hostile-input check was copied into `mail` instead of shared. Fixed now; the lesson is to look for an existing rule before writing a new one.
+
+### Changes for the next cycles
+5. **Error tests assert on what went wrong** (substring or `errors.Is`), never just `err != nil`.
+6. Anything that builds a **shell command or argv** gets a hostile-input test that runs it through a real `sh` and checks the arguments arrive unchanged.
+7. Code that shells out (`tmux`, `git`) takes a `Runner` interface. Unit tests use a recording fake; integration tests use the real binary in a temp dir or on a temp socket, are skipped with `-short`, and are `t.Parallel()`.
+
+---
+
