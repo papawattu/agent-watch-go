@@ -81,6 +81,7 @@ func (m *Manager) Spawn(name string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
+	m.clearHookStatus(name)
 	return m.Tmux.NewSession(session, ws, launch.Env, launch.Command)
 }
 
@@ -122,6 +123,11 @@ func (m *Manager) prepare(a *config.Agent, ws string) (runtime.Launch, error) {
 		}
 	}
 	env := map[string]string{"AW_AGENT": a.Name, "AW_PERSONA": a.Persona.Name, "AW_HOME": m.Home}
+	if filepath.IsAbs(m.AwBin) {
+		// Personas tell agents to run plain `aw`, so this aw must be first on PATH. It has to be set
+		// in the command itself: tmux overrides a session's PATH with the attaching client's PATH.
+		launch.Command = "export PATH=" + runtime.ShellQuote(filepath.Dir(m.AwBin)) + `:"$PATH"; ` + launch.Command
+	}
 	for k, v := range launch.Env {
 		env[k] = v
 	}
@@ -235,6 +241,7 @@ func (m *Manager) Down() ([]string, error) {
 			if err := m.Tmux.Kill(s.Name); err != nil {
 				return stopped, err
 			}
+			m.clearHookStatus(a)
 			stopped = append(stopped, a)
 		}
 	}
@@ -271,4 +278,47 @@ func (m *Manager) Status() ([]Status, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Agent < out[j].Agent })
 	return out, nil
+}
+
+// HookStates are the statuses a runtime hook may report.
+var HookStates = []string{"busy", "idle", "waiting", "error"}
+
+func (m *Manager) statusFile(name string) string {
+	return filepath.Join(m.Home, "state", name+".status")
+}
+
+// SetHookStatus records the status a runtime hook reported for an agent.
+func (m *Manager) SetHookStatus(name, status string) error {
+	valid := false
+	for _, s := range HookStates {
+		valid = valid || s == status
+	}
+	if !valid {
+		return fmt.Errorf("invalid status %q: want one of %s", status, strings.Join(HookStates, ", "))
+	}
+	if _, ok := m.Config.Agent(name); !ok {
+		return fmt.Errorf("no agent %q in config", name)
+	}
+	path := m.statusFile(name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(status+"\n"), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// HookStatus returns the last status reported for the current session, or "".
+func (m *Manager) HookStatus(name string) string {
+	b, err := os.ReadFile(m.statusFile(name))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func (m *Manager) clearHookStatus(name string) {
+	os.Remove(m.statusFile(name))
 }

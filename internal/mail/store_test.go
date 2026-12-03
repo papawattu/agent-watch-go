@@ -170,7 +170,7 @@ func TestGetByPrefixAndLatest(t *testing.T) {
 func TestReply(t *testing.T) {
 	s := newTestStore(t)
 	orig := send(t, s, "orchestrator", "builder-1", "Do T-7")
-	r, err := s.Reply("builder-1", orig.ID, "on it\n")
+	r, err := s.Reply("builder-1", orig.ID, Message{Body: "on it\n"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestReply(t *testing.T) {
 		strings.Join(r.To, ",") != "orchestrator" || r.From != "builder-1" {
 		t.Fatalf("reply fields: %+v", r)
 	}
-	r2, err := s.Reply("orchestrator", r.ID, "thanks\n")
+	r2, err := s.Reply("orchestrator", r.ID, Message{Body: "thanks\n"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestReplyOverMaxHopsGoesToHuman(t *testing.T) {
 	var err error
 	id := m.ID
 	for i := 0; i < 4; i++ {
-		last, err = s.Reply(box[i%2], id, "pong\n")
+		last, err = s.Reply(box[i%2], id, Message{Body: "pong\n"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -219,8 +219,14 @@ func TestThread(t *testing.T) {
 	s := newTestStore(t)
 	root := send(t, s, "orchestrator", "builder-1", "topic")
 	send(t, s, "qa", "builder-1", "unrelated")
-	r1, _ := s.Reply("builder-1", root.ID, "a\n")
-	r2, _ := s.Reply("orchestrator", r1.ID, "b\n")
+	r1, err := s.Reply("builder-1", root.ID, Message{Body: "a\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := s.Reply("orchestrator", r1.ID, Message{Body: "b\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	th, err := s.Thread("builder-1", r2.ID)
 	if err != nil {

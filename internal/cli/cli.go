@@ -1,0 +1,137 @@
+// Package cli implements the aw command line.
+package cli
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"agent-watch/internal/agent"
+	"agent-watch/internal/config"
+	"agent-watch/internal/mail"
+	"agent-watch/internal/persona"
+)
+
+// Deps are the outside-world dependencies, injected so the CLI can run in tests.
+type Deps struct {
+	Stdout, Stderr io.Writer
+	Stdin          io.Reader
+	Getenv         func(string) string
+	Getwd          func() (string, error)
+	Tmux           func(socket string) agent.Tmux
+	Exec           func(argv []string) error // replaces the process (attach)
+	Now            func() time.Time
+	AwBin          string
+}
+
+// NewRoot builds the aw command tree.
+func NewRoot(d Deps) *cobra.Command {
+	root := &cobra.Command{
+		Use:           "aw",
+		Short:         "agent-watch: run a team of coding agents in tmux, talking by mail",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
+	root.SetIn(d.Stdin)
+	root.AddCommand(
+		initCmd(d),
+		upCmd(d), downCmd(d), whoCmd(d), attachCmd(d), statusCmd(d),
+		mailCmd(d),
+	)
+	return root
+}
+
+const (
+	homeDir    = ".aw"
+	configFile = "aw.toml"
+)
+
+// project is a loaded agent-watch workspace.
+type project struct {
+	Root, Home string
+	Config     *config.Config
+	Socket     string
+	Manager    *agent.Manager
+	Store      *mail.Store
+}
+
+// findHome returns $AW_HOME, or the nearest .aw/ with an aw.toml walking up from cwd.
+func (d Deps) findHome() (string, error) {
+	if h := d.Getenv("AW_HOME"); h != "" {
+		return filepath.Abs(h)
+	}
+	dir, err := d.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		h := filepath.Join(dir, homeDir)
+		if _, err := os.Stat(filepath.Join(h, configFile)); err == nil {
+			return h, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", errors.New("not in an agent-watch project (no .aw/aw.toml found): run `aw init`")
+		}
+		dir = parent
+	}
+}
+
+func (d Deps) load() (*project, error) {
+	home, err := d.findHome()
+	if err != nil {
+		return nil, err
+	}
+	ps, err := persona.Load(filepath.Join(home, "personas"))
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := config.Load(filepath.Join(home, configFile), ps)
+	if err != nil {
+		return nil, err
+	}
+	root := filepath.Dir(home)
+	socket := socketFor(root)
+	tm := d.Tmux(socket)
+	return &project{
+		Root: root, Home: home, Config: cfg, Socket: socket,
+		Manager: &agent.Manager{Root: root, Home: home, Config: cfg, Tmux: tm, AwBin: d.AwBin},
+		Store:   &mail.Store{Root: filepath.Join(home, "mail"), Now: d.Now, MaxHops: cfg.Settings.MaxHops, Directory: cfg.Directory()},
+	}, nil
+}
+
+// socketFor gives each project its own tmux server, so agent names never collide across projects.
+func socketFor(root string) string {
+	sum := sha256.Sum256([]byte(root))
+	return "aw-" + filepath.Base(root) + "-" + hex.EncodeToString(sum[:3])
+}
+
+// me is the caller's mailbox: $AW_AGENT, or human for the operator.
+func (d Deps) me(p *project) (string, error) {
+	a := d.Getenv("AW_AGENT")
+	if a == "" {
+		return mail.Human, nil
+	}
+	if _, ok := p.Config.Agent(a); !ok {
+		return "", fmt.Errorf("AW_AGENT=%q is not an agent in this project", a)
+	}
+	return a, nil
+}
+
+func writeAtomic(path string, b []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}

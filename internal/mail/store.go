@@ -257,7 +257,8 @@ func (s *Store) addFlag(e Entry, flag byte) (Entry, error) {
 }
 
 // Reply answers an inbox message of box, sending it back to the original sender.
-func (s *Store) Reply(box, ref, body string) (*Message, error) {
+// From r it uses Body, Kind and Priority; threading fields are filled in by the store.
+func (s *Store) Reply(box, ref string, r Message) (*Message, error) {
 	e, err := s.Get(box, ref)
 	if err != nil {
 		return nil, err
@@ -271,7 +272,9 @@ func (s *Store) Reply(box, ref, body string) (*Message, error) {
 		References: append(append([]string{}, orig.References...), orig.ID),
 		Hops:       orig.Hops + 1,
 		Task:       orig.Task,
-		Body:       body,
+		Kind:       r.Kind,
+		Priority:   r.Priority,
+		Body:       r.Body,
 	})
 	if err != nil {
 		return nil, err

@@ -1,0 +1,242 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"agent-watch/internal/agent"
+	"agent-watch/internal/tmux/tmuxtest"
+)
+
+type env struct {
+	t     *testing.T
+	root  string
+	vars  map[string]string
+	tmux  *tmuxtest.Fake
+	execd [][]string
+}
+
+func newEnv(t *testing.T) *env {
+	return &env{t: t, root: t.TempDir(), vars: map[string]string{}, tmux: tmuxtest.New()}
+}
+
+// run executes aw with args as agent `as` ("" = human), feeding stdin.
+func (e *env) runIn(as, stdin string, args ...string) (string, error) {
+	e.t.Helper()
+	var out, errb bytes.Buffer
+	vars := map[string]string{}
+	for k, v := range e.vars {
+		vars[k] = v
+	}
+	if as != "" {
+		vars["AW_AGENT"] = as
+	}
+	clk := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	root := NewRoot(Deps{
+		Stdout: &out, Stderr: &errb, Stdin: strings.NewReader(stdin),
+		Getenv: func(k string) string { return vars[k] },
+		Getwd:  func() (string, error) { return e.root, nil },
+		Tmux:   func(string) agent.Tmux { return e.tmux },
+		Exec:   func(argv []string) error { e.execd = append(e.execd, argv); return nil },
+		Now:    func() time.Time { clk = clk.Add(time.Second); return clk },
+		AwBin:  "/bin/aw",
+	})
+	root.SetArgs(args)
+	root.SetOut(&out)
+	root.SetErr(&errb)
+	err := root.Execute()
+	return out.String(), err
+}
+
+func (e *env) run(as string, args ...string) string {
+	e.t.Helper()
+	out, err := e.runIn(as, "", args...)
+	if err != nil {
+		e.t.Fatalf("aw %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return out
+}
+
+func (e *env) fails(as, mention string, args ...string) {
+	e.t.Helper()
+	_, err := e.runIn(as, "", args...)
+	if err == nil || !strings.Contains(err.Error(), mention) {
+		e.t.Fatalf("aw %s: want error mentioning %q, got %v", strings.Join(args, " "), mention, err)
+	}
+}
+
+func initialised(t *testing.T) *env {
+	e := newEnv(t)
+	e.run("", "init")
+	return e
+}
+
+// I1
+func TestInitAndWho(t *testing.T) {
+	e := initialised(t)
+	if _, err := os.Stat(filepath.Join(e.root, ".aw", "aw.toml")); err != nil {
+		t.Fatal(err)
+	}
+	ps, _ := filepath.Glob(filepath.Join(e.root, ".aw", "personas", "*.md"))
+	if len(ps) != 7 {
+		t.Fatalf("want 7 persona files, got %d", len(ps))
+	}
+	out := e.run("", "who")
+	for _, want := range []string{"builder-1", "builder-2", "orchestrator", "product-owner", "qa", "reviewer", "devops", "architect", "stopped"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("who missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// I2
+func TestInitTwice(t *testing.T) {
+	e := initialised(t)
+	toml := filepath.Join(e.root, ".aw", "aw.toml")
+	os.WriteFile(toml, []byte("# edited\n[team]\nqa = 1\n"), 0o644)
+	e.fails("", "already initialised", "init")
+	if b, _ := os.ReadFile(toml); !strings.HasPrefix(string(b), "# edited") {
+		t.Fatal("init must not overwrite an existing aw.toml")
+	}
+}
+
+// H1 + H2
+func TestHomeDiscovery(t *testing.T) {
+	e := newEnv(t)
+	e.fails("", "aw init", "who")
+
+	e.run("", "init")
+	sub := filepath.Join(e.root, "a", "b")
+	os.MkdirAll(sub, 0o755)
+	e2 := &env{t: t, root: sub, vars: map[string]string{}, tmux: e.tmux}
+	if out := e2.run("", "who"); !strings.Contains(out, "qa") {
+		t.Fatalf("walk-up discovery failed:\n%s", out)
+	}
+
+	other := newEnv(t)
+	other.vars["AW_HOME"] = filepath.Join(e.root, ".aw")
+	if out := other.run("", "who"); !strings.Contains(out, "qa") {
+		t.Fatalf("AW_HOME discovery failed:\n%s", out)
+	}
+}
+
+// U1 + U2 (worktree personas need git, so use a main-only team here)
+func TestUpDown(t *testing.T) {
+	e := initialised(t)
+	os.WriteFile(filepath.Join(e.root, ".aw", "aw.toml"), []byte("[team]\norchestrator = 1\narchitect = 1\ndevops = 1\n"), 0o644)
+	if out := e.run("", "up", "devops"); !strings.Contains(out, "devops") || len(e.tmux.Created) != 1 {
+		t.Fatalf("up devops: %s", out)
+	}
+	out := e.run("", "up")
+	if !strings.Contains(out, "architect") || !strings.Contains(out, "orchestrator") || len(e.tmux.Created) != 3 {
+		t.Fatalf("up: %s (created %d)", out, len(e.tmux.Created))
+	}
+	if out := e.run("", "who"); strings.Count(out, "running") != 3 {
+		t.Fatalf("who after up:\n%s", out)
+	}
+	e.fails("", "ghost", "up", "ghost")
+	if out := e.run("", "down"); !strings.Contains(out, "devops") || len(e.tmux.Sessions) != 0 {
+		t.Fatalf("down: %s", out)
+	}
+}
+
+// E1
+func TestMailFlow(t *testing.T) {
+	e := initialised(t)
+	out := e.run("orchestrator", "mail", "send", "builder-1", "-s", "Do T-1", "--kind", "task", "--task", "T-1", "-m", "Please build it.")
+	if !strings.Contains(out, "builder-1") {
+		t.Fatalf("send output: %s", out)
+	}
+	inbox := e.run("builder-1", "mail", "inbox")
+	if !strings.Contains(inbox, "orchestrator") || !strings.Contains(inbox, "Do T-1") || !strings.Contains(inbox, "T-1") {
+		t.Fatalf("inbox:\n%s", inbox)
+	}
+	msg := e.run("builder-1", "mail", "read", "latest")
+	for _, want := range []string{"From: orchestrator", "Subject: Do T-1", "Kind: task", "Task: T-1", "Please build it."} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("read missing %q:\n%s", want, msg)
+		}
+	}
+	e.run("builder-1", "mail", "reply", "latest", "--kind", "question", "-m", "Which endpoint?")
+	reply := e.run("orchestrator", "mail", "read", "latest")
+	if !strings.Contains(reply, "Re: Do T-1") || !strings.Contains(reply, "Which endpoint?") || !strings.Contains(reply, "Kind: question") {
+		t.Fatalf("reply:\n%s", reply)
+	}
+	th := e.run("orchestrator", "mail", "thread", "latest")
+	if !strings.Contains(th, "Please build it.") || !strings.Contains(th, "Which endpoint?") {
+		t.Fatalf("thread:\n%s", th)
+	}
+}
+
+// E2
+func TestMailBodyFromStdin(t *testing.T) {
+	e := initialised(t)
+	if _, err := e.runIn("qa", "multi\nline body\n", "mail", "send", "orchestrator", "-s", "report"); err != nil {
+		t.Fatal(err)
+	}
+	if msg := e.run("orchestrator", "mail", "read", "latest"); !strings.Contains(msg, "multi\nline body") {
+		t.Fatalf("stdin body:\n%s", msg)
+	}
+}
+
+// E3
+func TestJSONOutput(t *testing.T) {
+	e := initialised(t)
+	e.run("qa", "mail", "send", "orchestrator", "-s", "hi", "--kind", "bug", "--task", "T-9", "-m", "x")
+	var inbox []map[string]any
+	if err := json.Unmarshal([]byte(e.run("orchestrator", "mail", "inbox", "--json")), &inbox); err != nil {
+		t.Fatal(err)
+	}
+	if len(inbox) != 1 || inbox[0]["from"] != "qa" || inbox[0]["subject"] != "hi" || inbox[0]["kind"] != "bug" ||
+		inbox[0]["task"] != "T-9" || inbox[0]["seen"] != false || inbox[0]["id"] == "" {
+		t.Fatalf("inbox json: %v", inbox)
+	}
+	var who []map[string]any
+	if err := json.Unmarshal([]byte(e.run("", "who", "--json")), &who); err != nil {
+		t.Fatal(err)
+	}
+	if len(who) != 8 || who[0]["name"] == "" || who[0]["persona"] == "" || who[0]["state"] != "stopped" {
+		t.Fatalf("who json: %v", who)
+	}
+}
+
+// E4 + E5
+func TestMailSenderAndErrors(t *testing.T) {
+	e := initialised(t)
+	e.run("", "mail", "send", "orchestrator", "-s", "from the operator", "-m", "x")
+	if msg := e.run("orchestrator", "mail", "read", "latest"); !strings.Contains(msg, "From: human") {
+		t.Fatalf("no AW_AGENT should send as human:\n%s", msg)
+	}
+	e.fails("qa", "unknown flag", "mail", "send", "orchestrator", "--from", "orchestrator", "-s", "spoof", "-m", "x")
+	e.fails("qa", "nobody", "mail", "send", "nobody", "-s", "x", "-m", "x")
+}
+
+// ST1 + ST2
+func TestStatusCommand(t *testing.T) {
+	e := initialised(t)
+	e.run("qa", "status", "busy")
+	b, err := os.ReadFile(filepath.Join(e.root, ".aw", "state", "qa.status"))
+	if err != nil || strings.TrimSpace(string(b)) != "busy" {
+		t.Fatalf("status file: %q %v", b, err)
+	}
+	if out := e.run("", "who"); !strings.Contains(out, "busy") {
+		t.Fatalf("who should show hook status:\n%s", out)
+	}
+	e.fails("qa", "idle", "status", "dancing")
+	e.fails("", "AW_AGENT", "status", "busy")
+}
+
+// attach replaces the process with tmux attach on the project's socket.
+func TestAttach(t *testing.T) {
+	e := initialised(t)
+	e.run("", "attach", "qa")
+	if len(e.execd) != 1 || !strings.Contains(strings.Join(e.execd[0], " "), "attach-session -t =aw-qa") {
+		t.Fatalf("exec: %v", e.execd)
+	}
+	e.fails("", "ghost", "attach", "ghost")
+}

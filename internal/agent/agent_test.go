@@ -252,19 +252,29 @@ func TestIntegrationShellAgent(t *testing.T) {
 	tc := tmux.New("aw-test-" + hex.EncodeToString(b))
 	t.Cleanup(func() { exec.Command("tmux", "-L", tc.Socket, "kill-server").Run() })
 	root := t.TempDir()
-	m := &Manager{Root: root, Home: filepath.Join(root, ".aw"), Config: cfg, Tmux: tc, AwBin: "aw"}
+	// A fake aw binary: the agent must be able to run plain `aw` (G8, observed from inside the session).
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "aw"), []byte("#!/bin/sh\necho fake-aw-ran\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{Root: root, Home: filepath.Join(root, ".aw"), Config: cfg, Tmux: tc, AwBin: filepath.Join(binDir, "aw")}
 
 	if _, err := m.Up(); err != nil {
 		t.Fatal(err)
 	}
-	tc.SendText("aw-architect", "echo \"$AW_AGENT|$AW_PERSONA|$(head -c 30 $AW_PERSONA_PROMPT)\"")
+	if err := tc.SendText("aw-architect", "echo \"$AW_AGENT|$AW_PERSONA|$(head -c 30 $AW_PERSONA_PROMPT)\"; aw"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"architect|architect|You are architect", "fake-aw-ran"}
 	var out string
-	for i := 0; i < 50 && !strings.Contains(out, "architect|architect|You are architect"); i++ {
+	for i := 0; i < 50 && !(strings.Contains(out, want[0]) && strings.Contains(out, want[1])); i++ {
 		time.Sleep(100 * time.Millisecond)
 		out, _ = tc.Capture("aw-architect", 20, false)
 	}
-	if !strings.Contains(out, "architect|architect|You are architect") {
-		t.Fatalf("pane output:\n%s", out)
+	for _, w := range want {
+		if !strings.Contains(out, w) {
+			t.Fatalf("pane output missing %q:\n%s", w, out)
+		}
 	}
 	if stopped, err := m.Down(); err != nil || len(stopped) != 1 {
 		t.Fatalf("Down: %v %v", stopped, err)
@@ -284,5 +294,50 @@ func TestWorkspaceEdgeCases(t *testing.T) {
 	}
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		t.Fatalf("scratch dir not created: %v", err)
+	}
+}
+
+// G8 (found by smoke test): agents call plain `aw`, so the session PATH must include the aw binary's dir.
+func TestSpawnPutsAwOnPath(t *testing.T) {
+	m, f := setup(t, mainOnlyTeam)
+	m.AwBin = "/opt/agent-watch/bin/aw"
+	if err := m.Spawn("architect"); err != nil {
+		t.Fatal(err)
+	}
+	// Not via the session env: tmux replaces PATH with the client's (see TestIntegrationShellAgent).
+	if got := f.Created[0].Cmd; !strings.HasPrefix(got, `export PATH='/opt/agent-watch/bin':"$PATH"; claude `) {
+		t.Fatalf("cmd = %q", got)
+	}
+}
+
+// G9 (found by smoke test): hook status is per session, so spawning or stopping clears it.
+func TestHookStatusLifecycle(t *testing.T) {
+	m, _ := setup(t, mainOnlyTeam)
+	if got := m.HookStatus("architect"); got != "" {
+		t.Fatalf("fresh status = %q", got)
+	}
+	if err := m.SetHookStatus("architect", "busy"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.HookStatus("architect"); got != "busy" {
+		t.Fatalf("status = %q", got)
+	}
+	if err := m.SetHookStatus("architect", "dancing"); err == nil || !strings.Contains(err.Error(), "idle") {
+		t.Fatalf("invalid status should list valid ones, got %v", err)
+	}
+	if err := m.Spawn("architect"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.HookStatus("architect"); got != "" {
+		t.Fatalf("status after spawn = %q, want cleared", got)
+	}
+	if err := m.SetHookStatus("architect", "idle"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Down(); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.HookStatus("architect"); got != "" {
+		t.Fatalf("status after down = %q, want cleared", got)
 	}
 }

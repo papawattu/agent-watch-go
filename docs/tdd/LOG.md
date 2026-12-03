@@ -192,3 +192,104 @@ runtime
 
 ---
 
+## Cycle 4: `cmd/aw` + `internal/cli` (usable CLI)
+
+### Plan
+Run in-process with a deps struct (stdout/stdin/env/cwd, fake tmux), with `AW_HOME` and the working directory in a temp dir.
+
+Happy path
+- I1 `aw init` creates `.aw/aw.toml` (default 8-agent team) and `.aw/personas/*.md` (7 files). Then `aw who` lists 8 agents, all `stopped`.
+- H1 Finding home: `$AW_HOME` wins; otherwise walk up from cwd to find `.aw/aw.toml`.
+- U1 `aw up` starts every agent and prints them; `aw up qa` starts one; `aw down` stops them all.
+- E1 `aw mail send builder-1 -s S --kind task --task T-1 -m body` as `AW_AGENT=orchestrator` → `aw mail inbox` as builder-1 lists it; `read latest` prints headers + body; `reply` goes back; `thread` shows both.
+- E2 The body can come from stdin when `-m` is missing.
+- E3 `--json` on `inbox` and `who` gives valid JSON with the fields id, from, subject, kind, task, seen.
+- ST1 `aw status busy` (with AW_AGENT set) writes `.aw/state/<agent>.status`.
+
+Edge and hostile input
+- I2 `aw init` a second time → error "already initialised", and the edited files are untouched.
+- H2 No `.aw` found → error telling you to run `aw init`.
+- E4 With no `AW_AGENT`, mail is from `human`. There's **no `--from` flag**, so agents can't spoof the sender.
+- E5 Unknown recipient → non-zero exit with the name in the error.
+- ST2 `aw status dancing` → error listing the valid states. `aw status` without AW_AGENT → error.
+- U2 `aw up ghost` → error naming ghost.
+
+### Cycle 4 results
+- **Red:** the first run was a setup failure (cobra wasn't in go.mod). After `go get`, **10 clean assertion failures**.
+- **Green:** `aw init / up / down / who / attach / status / mail send|inbox|read|reply|thread`, each project on its own tmux socket (`aw-<dir>-<hash>`), and `cmd/aw/main.go`. `Store.Reply` now takes a message template (body, kind, priority), because `reply --kind` needed it. All green on the first run.
+- **Refactor:** moved the fake tmux to `internal/tmux/tmuxtest`. Fixed `TestThread`, which still ignored setup errors (rule 9 applied to old code).
+- **Manual smoke test** with the real binary and a 2-agent shell team found **2 bugs the 66 tests missed:**
+  1. **Stale hook status:** `who` still showed `idle` after `down`. → G9 (lifecycle test: fresh → set → spawn clears → down clears). Status handling moved into `agent.Manager`.
+  2. **`aw` not on PATH inside sessions**, but every persona prompt says "run `aw mail …`". The first fix (`-e PATH=…`) passed its unit test **and still failed in real tmux**: tmux replaces a new process's PATH with the client's. → The integration test now runs plain `aw` *inside the session* and checks the output. It reproduced the bug (red). The fix is `export PATH=…;` in the launch command, and it's green in the test and in the re-run smoke test.
+
+---
+
+# Retrospective across cycles 1–4 (history review)
+
+| Cycle | Planned cases | Red quality | Green on first run? | Found after green | Where it was found |
+|---|---|---|---|---|---|
+| 1 mail | 14 | compile error → re-done with stubs | yes | self-mail ambiguity, path safety untested | refactor review, coverage |
+| 2 persona/config | 18 | 2 **false greens** (error-only asserts) | yes | conflicting persona override untested | stub run, coverage |
+| 3a tmux/runtime | 11 | panic from nil stub | yes | none | – |
+| 3b agent | 11 | panic from unchecked test setup | yes | missing-cwd / `none` workspace untested | coverage |
+| 4 CLI | 12 | missing dependency, then clean | yes | **stale status, aw not on PATH** | **manual smoke run** |
+
+**What went well**
+- **Plan → stubs → red → green worked.** Every cycle was green on its first implementation run, refactors stayed safe, and 68 tests run in about 1.5s (`-race`, parallel real-tmux tests).
+- **The four-row plan** (happy / edge / hostile / two-ways) paid off most. The naming rules, header injection, `--from` spoofing and shell quoting were all designed in up front, not bolted on.
+- **Injected time, randomness and tmux** made the fast tests deterministic. The **real-`sh` and real-tmux tests** caught what fakes can't.
+- Retro rules carried forward and stopped problems recurring: compile-red (rule 1), false greens (rule 5), nil-stub panics (rule 8).
+
+**What didn't**
+- **Every bug that reached a real run was at a boundary with an outside system (tmux's PATH handling) or in a lifecycle (status across spawn/down).** Unit tests checked *what we asked tmux to do*, not *what the agent experienced*. The manual smoke test was the only thing that caught them.
+- **"Green on the first run" every time** is a warning sign as well as good news. It may mean the tests were written with the implementation already in mind. Nothing checked that the tests would catch a regression.
+- Coverage review found a missing test in 3 of 5 cycles, so the four-row plan still misses some error branches.
+- The red step was "noisy" in 4 of 5 cycles (compile error, false green, two panics, missing dependency), each in a different way.
+
+**Rule changes from this review** (also in PLAN.md §10)
+10. **Observe from inside.** Any behaviour that crosses into tmux, git or a shell has an integration test that checks the result *as the agent sees it* (inside the pane or worktree), not just the arguments we passed.
+11. **Lifecycle row.** Every piece of state gets a lifecycle case in the plan: create → change → stop → restart → stale leftovers.
+12. **Automate the smoke test.** The manual smoke run becomes `TestE2E*` (real binary, real tmux, shell personas) and is part of every phase's "done".
+13. **Mutation spot-check.** Each refactor step breaks 2–3 key lines on purpose (flip a condition, drop a call) and confirms a test fails. If none fails, that's a missing test.
+14. **Red checklist:** `go build ./...` and `go vet` pass with stubs, dependencies are in go.mod, stubs return usable zero values, and every failing test fails on an *assertion*. Only then record red.
+
+---
+
+# Re-planned tests for the next phases (refined using the history above)
+
+## Cycle 5: automated end-to-end smoke test (rule 12), done before new features
+- X1 Build `bin/aw` in TestMain. Temp project with shell personas. `aw init` → `aw up` → **inside** the orchestrator pane run `aw mail send architect …` → `aw who` shows unread 1 → the architect pane runs `aw mail reply latest` → the orchestrator's thread has 2 messages → `aw down` → `who` all stopped, with no status left.
+- X2 Two projects at once: their sockets don't collide, and `down` in one doesn't touch the other.
+- X3 (rule 10) Agent restarts: kill the pane's process, `aw up` replaces the dead session, and the env and PATH still work inside it.
+
+## Cycle 6: watcher (`aw watch`): supervision, nudges, policy
+Happy path
+- W1 A crashed agent (dead pane) is restarted with backoff 1s → 2s → 4s (fake clock). After 3 crashes in 10 minutes → `failed`, and mail to human.
+- W2 New mail + status `idle` → exactly **one** nudge line sent with `send-keys`. 3 messages → one combined nudge.
+- W3 Status `busy` → no nudge; the nudge queues and is sent when the status becomes `idle`.
+Edge / lifecycle (rule 11)
+- W4 The watcher restarts: no duplicate nudges for mail it already nudged (nudge state persisted). Stale status files from before the restart are ignored.
+- W5 An agent removed from the config while running → reported as orphan, never restarted.
+Hostile
+- W6 A subject containing `C-c`, a newline, or text that looks like an instruction → the nudge is one literal line (newlines stripped, truncated) and is framed as untrusted.
+- W7 `allow_from` semantics decided here: entries are an agent name, a persona name, or `*`. A disallowed sender's mail is bounced to the sender, with a copy to the orchestrator.
+- W8 Rate limit: the 21st message in a minute from one sender is held, and the human is alerted.
+Observe from inside (rule 10)
+- W9 Real tmux: a shell agent receives the nudge text **in its pane**, and only while its status is idle.
+Mutation targets (rule 13): the backoff comparison, the idle check before a nudge, the allow-list match.
+
+## Cycle 7: tasks + mail kinds (`aw task`, state machine)
+- K1 A table test over every (state × kind) pair: the allowed transitions move the state, and disallowed ones are rejected *with a reason* (rule 5).
+- K2 Capabilities: only `task.manage` can run new/assign/close; `task.report` can file bugs; others get an error naming the capability.
+- K3 Lifecycle: bug → qa-failed → bug merged → task returns to `in-qa` → qa-passed → accepted.
+- K4 Two ways: a task updated by both mail kind and `aw task` at the same moment → the last write wins without corrupting the file (concurrency test with `-race`).
+- K5 Hostile: task ids outside `T-<n>`; titles with newlines → rejected.
+
+## Cycle 8: worktree workflow (review checkout, merge, writes-glob check)
+- R1 `aw review checkout T-n` switches the reviewer worktree to the builder's branch. Observed inside the worktree (`git branch --show-current`).
+- R2 A writes-glob violation (qa changes `src/`) is detected from `git diff --name-only` and reported.
+- R3 A merge conflict → the merge is not forced, and the builder gets `changes-requested`.
+
+## Cycle 9+: TUI (k9s style)
+- Golden snapshots (`teatest`) for each view. View-stack, crumb and filter/sort behaviour through key events. All data comes from fakes.
+- A rule-10 check for the TUI: attach (`s`) suspends and resumes correctly when run inside a real tmux, using a tmux-in-tmux integration test.
