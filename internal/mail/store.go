@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +18,12 @@ import (
 // ErrNotFound is returned when no message matches an ID.
 var ErrNotFound = errors.New("message not found")
 
+// ErrRateLimited is returned when a sender exceeds RateLimit messages per minute.
+var ErrRateLimited = errors.New("rate limited")
+
+// Watcher is the mailbox the watcher sends alerts from.
+const Watcher = "watcher"
+
 // Store is a set of Maildir-style mailboxes under Root:
 //
 //	<Root>/<mailbox>/{tmp,new,cur,sent}/<unixnano>.<id>[:2,<flags>]
@@ -25,6 +32,10 @@ type Store struct {
 	Now       func() time.Time // defaults to time.Now
 	MaxHops   int              // 0 = unlimited; replies past it go to human
 	Directory Directory
+	// Policy, if set, says whether recipient `to` accepts mail from `from` (nil error = yes).
+	Policy func(from, to string) error
+	// RateLimit is the most messages one sender may send per minute (0 = unlimited; human exempt).
+	RateLimit int
 }
 
 // Entry is a stored message plus its Maildir state.
@@ -34,6 +45,7 @@ type Entry struct {
 	Replied bool
 	Flagged bool
 	path    string
+	sentAt  time.Time // nanosecond send time from the file name (Date has second precision)
 }
 
 func (s *Store) now() time.Time {
@@ -52,15 +64,19 @@ func newID() (string, error) {
 }
 
 func validBox(box string) error {
-	if box == Human {
+	if box == Human || box == Watcher {
 		return nil
 	}
 	return names.Valid(box)
 }
 
-// Send resolves recipients, assigns ID and Date, and delivers the message.
+// Send resolves recipients, checks policy and rate limit, assigns ID and Date, and delivers.
 // The returned message is what was delivered.
 func (s *Store) Send(in *Message) (*Message, error) {
+	return s.send(in, false)
+}
+
+func (s *Store) send(in *Message, isReply bool) (*Message, error) {
 	if in.ID != "" {
 		return nil, fmt.Errorf("message ID is assigned by the store")
 	}
@@ -76,6 +92,12 @@ func (s *Store) Send(in *Message) (*Message, error) {
 		if m.Cc, err = s.Directory.Resolve(m.From, m.Cc); err != nil {
 			return nil, err
 		}
+	}
+	if err := s.checkPolicy(&m, isReply, in.To); err != nil {
+		return nil, err
+	}
+	if err := s.checkRate(m.From); err != nil {
+		return nil, err
 	}
 	if s.MaxHops > 0 && m.Hops > s.MaxHops {
 		m.Body = fmt.Sprintf("[aw] rerouted to human: max hops (%d) exceeded. Original recipients: %s\n\n%s",
@@ -100,6 +122,78 @@ func (s *Store) Send(in *Message) (*Message, error) {
 		return nil, err
 	}
 	return &m, nil
+}
+
+// checkPolicy refuses the whole message if any recipient doesn't accept mail from the sender.
+// A reply to the original sender is always allowed.
+func (s *Store) checkPolicy(m *Message, isReply bool, original []string) error {
+	if s.Policy == nil {
+		return nil
+	}
+	var refused []string
+	for _, to := range append(append([]string{}, m.To...), m.Cc...) {
+		if isReply && len(original) == 1 && to == original[0] {
+			continue
+		}
+		if err := s.Policy(m.From, to); err != nil {
+			refused = append(refused, err.Error())
+		}
+	}
+	if len(refused) > 0 {
+		return fmt.Errorf("not sent: %s", strings.Join(refused, "; "))
+	}
+	return nil
+}
+
+const rateWindow = time.Minute
+
+// checkRate refuses a send when the sender already sent RateLimit messages in the last minute,
+// alerting the human once per window.
+func (s *Store) checkRate(from string) error {
+	if s.RateLimit <= 0 || from == Human || from == Watcher {
+		return nil
+	}
+	now := s.now()
+	ents, err := os.ReadDir(filepath.Join(s.Root, from, "sent"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	recent := 0
+	for _, e := range ents {
+		if t, ok := fileTime(e.Name()); ok && now.Sub(t) < rateWindow {
+			recent++
+		}
+	}
+	if recent < s.RateLimit {
+		return nil
+	}
+	marker := filepath.Join(s.Root, from, "ratelimited")
+	if fi, err := os.Stat(marker); err != nil || now.Sub(fi.ModTime()) >= rateWindow {
+		if err := os.WriteFile(marker, nil, 0o644); err != nil {
+			return err
+		}
+		os.Chtimes(marker, now, now)
+		if _, err := s.Send(&Message{From: Watcher, To: []string{Human}, Kind: "status",
+			Subject: fmt.Sprintf("%s is rate limited", from),
+			Body: fmt.Sprintf("%s sent %d messages in the last minute (limit %d). Further messages are refused until the rate drops.\n",
+				from, recent, s.RateLimit)}); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("%s: %w (%d messages in the last minute, limit %d)", from, ErrRateLimited, recent, s.RateLimit)
+}
+
+// fileTime reads the send time from a maildir file name "<unixnano>.<id>[:2,flags]".
+func fileTime(name string) (time.Time, bool) {
+	n, _, ok := strings.Cut(name, ".")
+	if !ok {
+		return time.Time{}, false
+	}
+	ns, err := strconv.ParseInt(n, 10, 64)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return time.Unix(0, ns), true
 }
 
 // deliver writes to tmp/, fsyncs, then renames into dir/ so readers never see partial files.
@@ -173,7 +267,8 @@ func (s *Store) scan(box string, dirs ...string) ([]Entry, error) {
 			if _, f, ok := strings.Cut(de.Name(), ":2,"); ok {
 				flags = f
 			}
-			out = append(out, Entry{Message: m, path: p,
+			sentAt, _ := fileTime(de.Name())
+			out = append(out, Entry{Message: m, path: p, sentAt: sentAt,
 				Seen:    strings.Contains(flags, "S"),
 				Replied: strings.Contains(flags, "R"),
 				Flagged: strings.Contains(flags, "F"),
@@ -181,11 +276,10 @@ func (s *Store) scan(box string, dirs ...string) ([]Entry, error) {
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i].Message, out[j].Message
-		if !a.Date.Equal(b.Date) {
-			return a.Date.Before(b.Date)
+		if !out[i].sentAt.Equal(out[j].sentAt) {
+			return out[i].sentAt.Before(out[j].sentAt)
 		}
-		return a.ID < b.ID
+		return out[i].Message.ID < out[j].Message.ID
 	})
 	return out, nil
 }
@@ -264,7 +358,7 @@ func (s *Store) Reply(box, ref string, r Message) (*Message, error) {
 		return nil, err
 	}
 	orig := e.Message
-	sent, err := s.Send(&Message{
+	sent, err := s.send(&Message{
 		From:       box,
 		To:         []string{orig.From},
 		Subject:    "Re: " + strings.TrimPrefix(orig.Subject, "Re: "),
@@ -275,7 +369,7 @@ func (s *Store) Reply(box, ref string, r Message) (*Message, error) {
 		Kind:       r.Kind,
 		Priority:   r.Priority,
 		Body:       r.Body,
-	})
+	}, true)
 	if err != nil {
 		return nil, err
 	}

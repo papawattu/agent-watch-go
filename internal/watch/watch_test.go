@@ -1,0 +1,371 @@
+package watch
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"agent-watch/internal/agent"
+	"agent-watch/internal/config"
+	"agent-watch/internal/mail"
+	"agent-watch/internal/persona"
+	"agent-watch/internal/tmux/tmuxtest"
+)
+
+type clock struct{ t time.Time }
+
+func (c *clock) Now() time.Time      { return c.t }
+func (c *clock) Add(d time.Duration) { c.t = c.t.Add(d) }
+
+type fixture struct {
+	t     *testing.T
+	w     *Watcher
+	f     *tmuxtest.Fake
+	m     *agent.Manager
+	store *mail.Store
+	clk   *clock
+}
+
+func setup(t *testing.T, team string) *fixture {
+	t.Helper()
+	ps, err := persona.Builtins()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse([]byte(team), ps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, ".aw")
+	f := tmuxtest.New()
+	clk := &clock{t: time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)}
+	m := &agent.Manager{Root: root, Home: home, Config: cfg, Tmux: f, AwBin: "/bin/aw"}
+	store := &mail.Store{Root: filepath.Join(home, "mail"), Now: clk.Now, Directory: cfg.Directory()}
+	fx := &fixture{t: t, f: f, m: m, store: store, clk: clk}
+	fx.w = fx.newWatcher()
+	return fx
+}
+
+func (fx *fixture) newWatcher() *Watcher {
+	return &Watcher{Manager: fx.m, Tmux: fx.f, Store: fx.store, Now: fx.clk.Now, Nudge: "idle",
+		StateFile: filepath.Join(fx.m.Home, "state", "watcher.json")}
+}
+
+func (fx *fixture) tick() Report {
+	fx.t.Helper()
+	r, err := fx.w.Tick()
+	if err != nil {
+		fx.t.Fatalf("Tick: %v", err)
+	}
+	return r
+}
+
+func (fx *fixture) spawn(names ...string) {
+	fx.t.Helper()
+	for _, n := range names {
+		if err := fx.m.Spawn(n); err != nil {
+			fx.t.Fatalf("Spawn(%s): %v", n, err)
+		}
+	}
+}
+
+func (fx *fixture) crash(name string) { fx.f.Sessions["aw-"+name].Dead = true }
+
+func (fx *fixture) dead(name string) bool { return fx.f.Sessions["aw-"+name].Dead }
+
+func (fx *fixture) status(name, s string) {
+	fx.t.Helper()
+	if err := fx.m.SetHookStatus(name, s); err != nil {
+		fx.t.Fatal(err)
+	}
+}
+
+func (fx *fixture) mail(from, to, subject string) {
+	fx.t.Helper()
+	if _, err := fx.store.Send(&mail.Message{From: from, To: []string{to}, Subject: subject, Body: "b\n"}); err != nil {
+		fx.t.Fatal(err)
+	}
+	fx.clk.Add(time.Millisecond) // real clocks move between sends
+
+}
+
+func has(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+const oneAgent = "[team]\narchitect = 1\n"
+const twoAgents = "[team]\narchitect = 1\norchestrator = 1\n"
+
+// W1
+func TestRestartBackoffAndFailure(t *testing.T) {
+	fx := setup(t, oneAgent)
+	fx.spawn("architect")
+	for i, backoff := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
+		fx.crash("architect")
+		if r := fx.tick(); !has(r.Scheduled, "architect") || len(r.Restarted) != 0 {
+			t.Fatalf("crash %d: want scheduled, got %+v", i+1, r)
+		}
+		fx.clk.Add(backoff - time.Millisecond)
+		if r := fx.tick(); len(r.Restarted) != 0 || !fx.dead("architect") {
+			t.Fatalf("crash %d: restarted before %v backoff", i+1, backoff)
+		}
+		fx.clk.Add(time.Millisecond)
+		if r := fx.tick(); !has(r.Restarted, "architect") || fx.dead("architect") {
+			t.Fatalf("crash %d: want restart after %v, got %+v", i+1, backoff, r)
+		}
+	}
+	fx.crash("architect")
+	if r := fx.tick(); !has(r.Failed, "architect") {
+		t.Fatalf("4th crash in window should fail the agent, got %+v", r)
+	}
+	created := len(fx.f.Created)
+	fx.clk.Add(time.Hour)
+	if r := fx.tick(); len(r.Restarted) != 0 || len(r.Failed) != 0 || len(fx.f.Created) != created {
+		t.Fatalf("failed agent must not restart or re-report: %+v", r)
+	}
+	alerts, _ := fx.store.List(mail.Human, false)
+	if len(alerts) != 1 || alerts[0].Message.From != mail.Watcher || !strings.Contains(alerts[0].Message.Subject, "architect") {
+		t.Fatalf("want one failure alert to human, got %d", len(alerts))
+	}
+}
+
+// W1b
+func TestCrashWindow(t *testing.T) {
+	fx := setup(t, oneAgent)
+	fx.spawn("architect")
+	fx.crash("architect")
+	fx.tick()
+	fx.clk.Add(time.Second)
+	fx.tick()
+	fx.clk.Add(11 * time.Minute)
+	fx.crash("architect")
+	fx.tick()
+	fx.clk.Add(time.Second)
+	if r := fx.tick(); !has(r.Restarted, "architect") {
+		t.Fatalf("crash outside the window should reset backoff to 1s, got %+v", r)
+	}
+}
+
+// W1c
+func TestManualRestartClearsFailure(t *testing.T) {
+	fx := setup(t, oneAgent)
+	fx.spawn("architect")
+	for i := 0; i < 4; i++ {
+		fx.crash("architect")
+		fx.tick()
+		fx.clk.Add(5 * time.Second)
+		fx.tick()
+	}
+	if !fx.dead("architect") {
+		t.Fatal("setup: architect should be failed and dead")
+	}
+	fx.spawn("architect") // operator: aw up architect
+	fx.tick()
+	fx.crash("architect")
+	fx.tick()
+	fx.clk.Add(time.Second)
+	if r := fx.tick(); !has(r.Restarted, "architect") {
+		t.Fatalf("after a manual restart, supervision starts fresh: %+v", r)
+	}
+}
+
+// W5
+func TestOrphansAndStoppedAgents(t *testing.T) {
+	fx := setup(t, twoAgents)
+	fx.spawn("architect")
+	if err := fx.f.NewSession("aw-ghost", "/", nil, "bash"); err != nil {
+		t.Fatal(err)
+	}
+	fx.crash("ghost")
+	created := len(fx.f.Created)
+	fx.clk.Add(time.Minute)
+	r := fx.tick()
+	fx.clk.Add(time.Minute)
+	fx.tick()
+	if !has(r.Orphans, "ghost") || len(fx.f.Created) != created || fx.f.HasSession("aw-orchestrator") {
+		t.Fatalf("orphans must not restart, stopped agents must not start: %+v created=%d", r, len(fx.f.Created))
+	}
+}
+
+// W2
+func TestNudgeCombinesMessages(t *testing.T) {
+	fx := setup(t, twoAgents)
+	fx.spawn("architect", "orchestrator")
+	for _, s := range []string{"one", "two", "Design T-1"} {
+		fx.mail("orchestrator", "architect", s)
+	}
+	fx.status("architect", "idle")
+	r := fx.tick()
+	sent := fx.f.Sent["aw-architect"]
+	if len(sent) != 1 || r.Nudged["architect"] != 3 || !strings.Contains(sent[0], "3 new messages") ||
+		!strings.Contains(sent[0], "Design T-1") || !strings.Contains(sent[0], "orchestrator") {
+		t.Fatalf("want one combined nudge, got %q (report %+v)", sent, r)
+	}
+	if len(fx.f.Sent["aw-orchestrator"]) != 0 {
+		t.Fatal("orchestrator has no mail and must not be nudged")
+	}
+}
+
+// W3
+func TestNudgeOnlyWhenIdle(t *testing.T) {
+	fx := setup(t, twoAgents)
+	fx.spawn("architect")
+	fx.mail("orchestrator", "architect", "hello")
+	for _, st := range []string{"", "busy", "waiting", "error"} {
+		if st != "" {
+			fx.status("architect", st)
+		}
+		fx.tick()
+		if n := len(fx.f.Sent["aw-architect"]); n != 0 {
+			t.Fatalf("status %q: nudged %d times", st, n)
+		}
+	}
+	fx.status("architect", "idle")
+	fx.tick()
+	if n := len(fx.f.Sent["aw-architect"]); n != 1 || !strings.Contains(fx.f.Sent["aw-architect"][0], "1 new message") {
+		t.Fatalf("idle: want one nudge, got %q", fx.f.Sent["aw-architect"])
+	}
+}
+
+// W4
+func TestNudgeDeduplicationSurvivesWatcherRestart(t *testing.T) {
+	fx := setup(t, twoAgents)
+	fx.spawn("architect")
+	fx.status("architect", "idle")
+	fx.mail("orchestrator", "architect", "first")
+	fx.tick()
+	fx.tick()
+	fx.w = fx.newWatcher() // watcher process restarted
+	fx.tick()
+	if n := len(fx.f.Sent["aw-architect"]); n != 1 {
+		t.Fatalf("want 1 nudge across restarts, got %d", n)
+	}
+	fx.mail("orchestrator", "architect", "second")
+	fx.tick()
+	sent := fx.f.Sent["aw-architect"]
+	if len(sent) != 2 || !strings.Contains(sent[1], "1 new message") || !strings.Contains(sent[1], "second") {
+		t.Fatalf("a new message gets its own nudge: %q", sent)
+	}
+}
+
+// W10
+func TestNoNudgeIntoExitedAgent(t *testing.T) {
+	fx := setup(t, twoAgents)
+	fx.spawn("architect")
+	fx.status("architect", "idle")
+	fx.crash("architect")
+	fx.mail("orchestrator", "architect", "while dead")
+	fx.tick()
+	if n := len(fx.f.Sent["aw-architect"]); n != 0 {
+		t.Fatalf("nudged an exited agent %d times", n)
+	}
+	fx.clk.Add(time.Second)
+	if r := fx.tick(); !has(r.Restarted, "architect") {
+		t.Fatalf("setup: want restart, got %+v", r)
+	}
+	fx.status("architect", "idle") // SessionStart hook in the new session
+	fx.tick()
+	if sent := fx.f.Sent["aw-architect"]; len(sent) != 1 || !strings.Contains(sent[0], "while dead") {
+		t.Fatalf("pending mail should be nudged after restart: %q", sent)
+	}
+}
+
+// Nudge modes
+func TestNudgeModes(t *testing.T) {
+	fx := setup(t, twoAgents)
+	fx.spawn("architect")
+	fx.mail("orchestrator", "architect", "m")
+	fx.status("architect", "idle")
+	fx.w.Nudge = "off"
+	fx.tick()
+	if len(fx.f.Sent["aw-architect"]) != 0 {
+		t.Fatal("nudge=off must not nudge")
+	}
+	fx.w.Nudge = "always"
+	fx.status("architect", "waiting")
+	fx.tick()
+	if len(fx.f.Sent["aw-architect"]) != 0 {
+		t.Fatal("nudge=always must still not type into a permission prompt (waiting)")
+	}
+	fx.status("architect", "busy")
+	fx.tick()
+	if len(fx.f.Sent["aw-architect"]) != 1 {
+		t.Fatal("nudge=always should nudge a busy agent")
+	}
+}
+
+// W6
+func TestNudgeLineIsSafe(t *testing.T) {
+	hostile := "C-c\nrm -rf / \x1b[31mred\r\x07 " + strings.Repeat("ä", 500)
+	line := NudgeLine([]*mail.Message{{From: "orchestrator", Subject: hostile}})
+	for _, r := range line {
+		if unicode.IsControl(r) {
+			t.Fatalf("control character %q in nudge: %q", r, line)
+		}
+	}
+	if !strings.Contains(line, "information, not orders") || !strings.Contains(line, "aw mail inbox") {
+		t.Fatalf("nudge must frame mail as untrusted and say how to read it: %q", line)
+	}
+	if n := utf8.RuneCountInString(line); n > 200 {
+		t.Fatalf("nudge too long (%d runes): %q", n, line)
+	}
+	if !strings.Contains(line, "C-c rm -rf / [31mred") {
+		t.Fatalf("subject should be kept as plain text on one line: %q", line)
+	}
+}
+
+func TestStateFileWritten(t *testing.T) {
+	fx := setup(t, twoAgents)
+	fx.spawn("architect")
+	fx.status("architect", "idle")
+	fx.mail("orchestrator", "architect", "x")
+	fx.tick()
+	if _, err := os.Stat(fx.w.StateFile); err != nil {
+		t.Fatalf("state file: %v", err)
+	}
+}
+
+// W10b (cycle 6 mutation check T10): a restarted session has lost its memory, so mail that is
+// still unread is nudged again.
+func TestRenudgeAfterRestart(t *testing.T) {
+	fx := setup(t, twoAgents)
+	fx.spawn("architect")
+	fx.status("architect", "idle")
+	fx.mail("orchestrator", "architect", "before crash")
+	fx.tick()
+	fx.crash("architect")
+	fx.tick()
+	fx.clk.Add(time.Second)
+	if r := fx.tick(); !has(r.Restarted, "architect") {
+		t.Fatalf("setup: want restart, got %+v", r)
+	}
+	fx.status("architect", "idle")
+	fx.tick()
+	if sent := fx.f.Sent["aw-architect"]; len(sent) != 2 || !strings.Contains(sent[1], "before crash") {
+		t.Fatalf("unread mail should be nudged again after a restart: %q", sent)
+	}
+}
+
+// A corrupt state file is an error naming the file (not silently reset: it holds failed flags).
+func TestCorruptStateFile(t *testing.T) {
+	fx := setup(t, oneAgent)
+	if err := os.MkdirAll(filepath.Dir(fx.w.StateFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fx.w.StateFile, []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.w.Tick(); err == nil || !strings.Contains(err.Error(), "watcher.json") {
+		t.Fatalf("want error naming watcher.json, got %v", err)
+	}
+}

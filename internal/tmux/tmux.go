@@ -52,6 +52,9 @@ type Session struct {
 
 const prefix = "aw-"
 
+// WatcherSession runs `aw watch`. It is not an agent.
+const WatcherSession = prefix + "watcher"
+
 // New returns a client for the real tmux on the given socket name.
 func New(socket string) *Client { return &Client{Socket: socket, R: ExecRunner{}} }
 
@@ -67,7 +70,7 @@ func AgentName(session string) string {
 }
 
 func checkSession(name string) error {
-	if AgentName(name) == "" {
+	if AgentName(name) == "" && name != WatcherSession {
 		return fmt.Errorf("invalid session name %q (want %s<agent>)", name, prefix)
 	}
 	return nil

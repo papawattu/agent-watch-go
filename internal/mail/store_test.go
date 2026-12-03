@@ -263,3 +263,101 @@ func TestMailboxNamesCannotEscapeRoot(t *testing.T) {
 		}
 	}
 }
+
+// refuse returns a policy that refuses mail from `from` to `to`.
+func refuse(from, to string) func(string, string) error {
+	return func(f, t string) error {
+		if f == from && t == to {
+			return fmt.Errorf("%s does not accept mail from %s", t, f)
+		}
+		return nil
+	}
+}
+
+// W7: a refused recipient fails the whole send; nothing is delivered (also via a group).
+func TestPolicyRefusesWholeSend(t *testing.T) {
+	s := newTestStore(t)
+	s.Policy = refuse("qa", "builder-2")
+	for _, to := range [][]string{{"orchestrator", "builder-2"}, {"@builder"}} {
+		_, err := s.Send(&Message{From: "qa", To: to, Subject: "x"})
+		if err == nil || !strings.Contains(err.Error(), "builder-2") {
+			t.Fatalf("send to %v: want refusal naming builder-2, got %v", to, err)
+		}
+	}
+	for _, box := range []string{"orchestrator", "builder-1", "builder-2"} {
+		if n := len(files(t, filepath.Join(s.Root, box, "new"))); n != 0 {
+			t.Errorf("%s got %d messages, want 0", box, n)
+		}
+	}
+	if n := len(files(t, filepath.Join(s.Root, "qa", "sent"))); n != 0 {
+		t.Errorf("refused mail must not be in sent/")
+	}
+}
+
+// W7b: you can always answer someone who wrote to you.
+func TestReplyBypassesPolicy(t *testing.T) {
+	s := newTestStore(t)
+	s.Policy = refuse("orchestrator", "qa")
+	q := send(t, s, "qa", "orchestrator", "question")
+	if _, err := s.Reply("orchestrator", q.ID, Message{Body: "answer\n"}); err != nil {
+		t.Fatalf("reply should bypass policy: %v", err)
+	}
+	if _, err := s.Send(&Message{From: "orchestrator", To: []string{"qa"}, Subject: "unprompted"}); err == nil {
+		t.Fatal("a fresh message is still subject to policy")
+	}
+}
+
+// W8: rate limit per sender per minute; one alert to human; human exempt.
+func TestRateLimit(t *testing.T) {
+	now := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	s := &Store{Root: t.TempDir(), Now: func() time.Time { return now }, Directory: testDirectory(), RateLimit: 3}
+	for i := 0; i < 3; i++ {
+		if _, err := s.Send(&Message{From: "qa", To: []string{"orchestrator"}, Subject: fmt.Sprint(i)}); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Second)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := s.Send(&Message{From: "qa", To: []string{"orchestrator"}, Subject: "over"}); !errors.Is(err, ErrRateLimited) {
+			t.Fatalf("over limit: want ErrRateLimited, got %v", err)
+		}
+	}
+	if n := len(files(t, filepath.Join(s.Root, "orchestrator", "new"))); n != 3 {
+		t.Fatalf("delivered %d, want 3", n)
+	}
+	alerts, err := s.List(Human, false)
+	if err != nil || len(alerts) != 1 || alerts[0].Message.From != Watcher || !strings.Contains(alerts[0].Message.Body, "qa") {
+		t.Fatalf("want exactly one alert to human about qa, got %d %v", len(alerts), err)
+	}
+	now = now.Add(61 * time.Second)
+	if _, err := s.Send(&Message{From: "qa", To: []string{"orchestrator"}, Subject: "later"}); err != nil {
+		t.Fatalf("after the window: %v", err)
+	}
+	for i := 0; i < 10; i++ {
+		if _, err := s.Send(&Message{From: Human, To: []string{"orchestrator"}, Subject: "op"}); err != nil {
+			t.Fatalf("human is exempt: %v", err)
+		}
+	}
+}
+
+// S13 (found in cycle 6): messages sent within the same second keep their send order.
+// The Date header has second precision; ordering must not fall back to random IDs.
+func TestOrderWithinOneSecond(t *testing.T) {
+	now := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	s := &Store{Root: t.TempDir(), Now: func() time.Time { now = now.Add(time.Millisecond); return now }, Directory: testDirectory()}
+	for i := 0; i < 20; i++ {
+		send(t, s, "qa", "orchestrator", fmt.Sprint(i))
+	}
+	es, err := s.List("orchestrator", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, e := range es {
+		if e.Message.Subject != fmt.Sprint(i) {
+			t.Fatalf("position %d has message %q: order lost within one second", i, e.Message.Subject)
+		}
+	}
+	if e, _ := s.Get("orchestrator", "latest"); e.Message.Subject != "19" {
+		t.Fatalf("latest = %q, want 19", e.Message.Subject)
+	}
+}

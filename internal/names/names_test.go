@@ -8,7 +8,7 @@ func TestValid(t *testing.T) {
 			t.Errorf("Valid(%q) = %v, want nil", ok, err)
 		}
 	}
-	for _, bad := range []string{"", "a/b", ".x", "../x", "human", "team", "@team", "Builder", "1abc", "has space",
+	for _, bad := range []string{"", "a/b", ".x", "../x", "human", "team", "watcher", "@team", "Builder", "1abc", "has space",
 		"waaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaay-too-long"} {
 		if err := Valid(bad); err == nil {
 			t.Errorf("Valid(%q) = nil, want error", bad)

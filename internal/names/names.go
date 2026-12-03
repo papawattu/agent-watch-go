@@ -10,7 +10,7 @@ import (
 var pattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 // Reserved names have a meaning in mail addressing.
-var reserved = map[string]bool{"human": true, "team": true, "all": true, "latest": true}
+var reserved = map[string]bool{"human": true, "team": true, "all": true, "latest": true, "watcher": true}
 
 // Valid reports whether name may be used for an agent or persona.
 func Valid(name string) error {

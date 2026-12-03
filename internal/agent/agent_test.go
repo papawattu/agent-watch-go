@@ -341,3 +341,27 @@ func TestHookStatusLifecycle(t *testing.T) {
 		t.Fatalf("status after down = %q, want cleared", got)
 	}
 }
+
+// W13b (lifecycle, rule 11): the watcher session is started once, replaced if it died, and stopped.
+func TestWatcherSessionLifecycle(t *testing.T) {
+	m, f := setup(t, mainOnlyTeam)
+	if started, err := m.EnsureWatcher("aw watch"); err != nil || !started {
+		t.Fatalf("first EnsureWatcher: %v %v", started, err)
+	}
+	if started, err := m.EnsureWatcher("aw watch"); err != nil || started {
+		t.Fatalf("live watcher must not be restarted: %v %v", started, err)
+	}
+	f.Sessions["aw-watcher"].Dead = true
+	if started, err := m.EnsureWatcher("aw watch"); err != nil || !started || f.Sessions["aw-watcher"].Dead {
+		t.Fatalf("dead watcher should be replaced: %v %v", started, err)
+	}
+	if st, err := m.Status(); err != nil || len(st) != 2 {
+		t.Fatalf("the watcher is not an agent or orphan: %+v %v", st, err)
+	}
+	if stopped, err := m.StopWatcher(); err != nil || !stopped || f.HasSession("aw-watcher") {
+		t.Fatalf("StopWatcher: %v %v", stopped, err)
+	}
+	if stopped, err := m.StopWatcher(); err != nil || stopped {
+		t.Fatalf("StopWatcher with none running: %v %v", stopped, err)
+	}
+}

@@ -166,7 +166,7 @@ func eventually(t *testing.T, what string, f func() bool) {
 func TestE2EMailFlowFromInsideSessions(t *testing.T) {
 	e2e(t)
 	p := newProject(t, "orchestrator", "architect")
-	p.must("up")
+	p.must("up", "--no-watch")
 
 	p.inPane("orchestrator", "aw status busy && aw mail send architect -s 'Design T-1' --kind design --task T-1 -m 'Need an ADR' && echo SENT-$((40+2))", "SENT-42")
 	w := p.who()
@@ -193,8 +193,8 @@ func TestE2ETwoProjectsDoNotCollide(t *testing.T) {
 	e2e(t)
 	a := newProject(t, "architect")
 	b := newProject(t, "architect")
-	a.must("up")
-	b.must("up")
+	a.must("up", "--no-watch")
+	b.must("up", "--no-watch")
 	a.inPane("architect", "echo PROJ=A-$((1+1))", "PROJ=A-2")
 	b.inPane("architect", "echo PROJ=B-$((1+2))", "PROJ=B-3")
 	if out := a.must("peek", "architect"); strings.Contains(out, "PROJ=B-3") {
@@ -210,13 +210,13 @@ func TestE2ETwoProjectsDoNotCollide(t *testing.T) {
 func TestE2ECrashAndRestart(t *testing.T) {
 	e2e(t)
 	p := newProject(t, "architect")
-	p.must("up")
+	p.must("up", "--no-watch")
 	p.must("prompt", "architect", "exit 7")
 	eventually(t, "architect exited(7)", func() bool {
 		r := p.who()["architect"]
 		return r.State == "exited" && r.ExitStatus == 7
 	})
-	if out := p.must("up"); !strings.Contains(out, "architect") {
+	if out := p.must("up", "--no-watch"); !strings.Contains(out, "architect") {
 		t.Fatalf("up should restart the dead agent: %s", out)
 	}
 	out := p.inPane("architect", `echo "A=$AW_AGENT W=$(aw who --json | head -c 1)Z"`, "W=[Z")
@@ -229,6 +229,48 @@ func TestE2ECrashAndRestart(t *testing.T) {
 func TestE2EPromptIsLiteral(t *testing.T) {
 	e2e(t)
 	p := newProject(t, "architect")
-	p.must("up")
+	p.must("up", "--no-watch")
 	p.inPane("architect", `printf 'R=%s\n' "$((6*7))" C-c`, "R=C-c")
+}
+
+// W9: the nudge is typed into the pane only while the agent reports idle, and only once.
+func TestE2ENudgeOnlyWhenIdle(t *testing.T) {
+	e2e(t)
+	p := newProject(t, "orchestrator", "architect")
+	p.must("up", "--no-watch")
+	p.inPane("architect", "aw status busy && echo BUSY-$((1+1))", "BUSY-2")
+	p.mustAs("orchestrator", "mail", "send", "architect", "-s", "Design T-9", "-m", "please")
+	p.must("watch", "--once")
+	if out := p.must("peek", "architect"); strings.Contains(out, "new message") {
+		t.Fatalf("nudged a busy agent:\n%s", out)
+	}
+	p.inPane("architect", "aw status idle && echo IDLE-$((1+2))", "IDLE-3")
+	if out := p.must("watch", "--once"); !strings.Contains(out, "nudged architect") {
+		t.Fatalf("watch output: %s", out)
+	}
+	eventually(t, "nudge in pane", func() bool {
+		return strings.Contains(p.must("peek", "architect"), "Design T-9")
+	})
+	p.must("watch", "--once")
+	time.Sleep(300 * time.Millisecond)
+	if n := strings.Count(p.must("peek", "architect", "-n", "100"), "new message"); n != 1 {
+		t.Fatalf("want exactly one nudge in the pane, found %d", n)
+	}
+}
+
+// W10e: a crashed agent is restarted by the watcher after its backoff, with a working env inside.
+func TestE2EWatcherRestartsCrashedAgent(t *testing.T) {
+	e2e(t)
+	p := newProject(t, "architect")
+	p.must("up", "--no-watch")
+	p.must("prompt", "architect", "exit 3")
+	eventually(t, "architect exited", func() bool { return p.who()["architect"].State == "exited" })
+	if out := p.must("watch", "--once"); !strings.Contains(out, "restart architect") {
+		t.Fatalf("first pass should schedule: %s", out)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	if out := p.must("watch", "--once"); !strings.Contains(out, "restarted architect") {
+		t.Fatalf("second pass should restart: %s", out)
+	}
+	p.inPane("architect", `echo "A=$AW_AGENT W=$(aw who --json | head -c 1)Z"`, "A=architect W=[Z")
 }

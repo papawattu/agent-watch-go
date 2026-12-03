@@ -322,3 +322,26 @@ func (m *Manager) HookStatus(name string) string {
 func (m *Manager) clearHookStatus(name string) {
 	os.Remove(m.statusFile(name))
 }
+
+// EnsureWatcher starts the watcher session running cmd unless a live one exists.
+// It reports whether it started one.
+func (m *Manager) EnsureWatcher(cmd string) (bool, error) {
+	if m.Tmux.HasSession(tmux.WatcherSession) {
+		dead, err := m.isDead(tmux.WatcherSession)
+		if err != nil || !dead {
+			return false, err
+		}
+		if err := m.Tmux.Kill(tmux.WatcherSession); err != nil {
+			return false, err
+		}
+	}
+	return true, m.Tmux.NewSession(tmux.WatcherSession, m.Root, map[string]string{"AW_HOME": m.Home}, cmd)
+}
+
+// StopWatcher kills the watcher session if there is one, reporting whether it did.
+func (m *Manager) StopWatcher() (bool, error) {
+	if !m.Tmux.HasSession(tmux.WatcherSession) {
+		return false, nil
+	}
+	return true, m.Tmux.Kill(tmux.WatcherSession)
+}

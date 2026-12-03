@@ -103,8 +103,16 @@ func TestRejectsBadSessionNames(t *testing.T) {
 	if len(r.calls) != 0 {
 		t.Fatalf("tmux must not be called for bad names: %v", r.calls)
 	}
+	r.calls = nil
 	if SessionName("qa") != "aw-qa" {
 		t.Fatal("SessionName")
+	}
+	// W13: the watcher's session is allowed but is not an agent.
+	if err := c.NewSession(WatcherSession, "/", nil, "aw watch"); err != nil {
+		t.Fatalf("watcher session: %v", err)
+	}
+	if AgentName(WatcherSession) != "" {
+		t.Fatal("aw-watcher must not be treated as an agent")
 	}
 }
 

@@ -57,7 +57,8 @@ func TestClaudeCodeHooks(t *testing.T) {
 	if err := json.Unmarshal(raw, &settings); err != nil {
 		t.Fatalf("invalid JSON: %v\n%s", err, raw)
 	}
-	for event, state := range map[string]string{"UserPromptSubmit": "busy", "Stop": "idle", "Notification": "waiting"} {
+	// W12: SessionStart reports idle, or a fresh agent would never be nudged.
+	for event, state := range map[string]string{"SessionStart": "idle", "UserPromptSubmit": "busy", "Stop": "idle", "Notification": "waiting"} {
 		h := settings.Hooks[event]
 		if len(h) != 1 || len(h[0].Hooks) != 1 || h[0].Hooks[0].Type != "command" ||
 			h[0].Hooks[0].Command != "/usr/local/bin/aw status "+state {

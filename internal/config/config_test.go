@@ -38,7 +38,8 @@ func agentNames(c *Config) string {
 // C1
 func TestDefaults(t *testing.T) {
 	c := parse(t, "")
-	if c.Settings.PollMS != 500 || c.Settings.Nudge != "idle" || c.Settings.MaxHops != 10 || c.Settings.IntegrationBranch != "main" {
+	if c.Settings.PollMS != 500 || c.Settings.Nudge != "idle" || c.Settings.MaxHops != 10 || c.Settings.IntegrationBranch != "main" ||
+		c.Settings.RateLimit != 20 {
 		t.Fatalf("defaults: %+v", c.Settings)
 	}
 }
@@ -128,5 +129,35 @@ func TestLoadFile(t *testing.T) {
 	}
 	if _, err := Load(filepath.Join(t.TempDir(), "nope.toml"), personas(t)); err == nil {
 		t.Fatal("missing file should error")
+	}
+}
+
+// W7 + W7c: allow_from matches agent name, persona, or *; human and watcher always send; human always receives.
+func TestPolicy(t *testing.T) {
+	c := parse(t, "[team]\nbuilder = 2\nreviewer = 1\nqa = 1\ndevops = 1\narchitect = 1\norchestrator = 1\nproduct-owner = 1\n")
+	allowed := [][2]string{
+		{"orchestrator", "builder-1"}, // builder allow_from lists orchestrator (agent name == persona name)
+		{"qa", "builder-2"},           // by persona
+		{"builder-2", "reviewer"},     // reviewer allows persona "builder"
+		{"devops", "architect"},       // architect allows *
+		{"human", "product-owner"},    // human always sends
+		{"watcher", "reviewer"},       // watcher always sends
+		{"builder-1", "human"},        // human always receives
+	}
+	for _, p := range allowed {
+		if err := c.Policy(p[0], p[1]); err != nil {
+			t.Errorf("%s -> %s should be allowed: %v", p[0], p[1], err)
+		}
+	}
+	refused := [][2]string{
+		{"devops", "builder-1"},        // not in builder allow_from
+		{"builder-1", "product-owner"}, // product-owner: human, orchestrator, architect, qa
+		{"ghost", "architect"},         // unknown sender, even with *
+	}
+	for _, p := range refused {
+		err := c.Policy(p[0], p[1])
+		if err == nil || !strings.Contains(err.Error(), p[0]) || !strings.Contains(err.Error(), p[1]) {
+			t.Errorf("%s -> %s should be refused with both names in the error, got %v", p[0], p[1], err)
+		}
 	}
 }

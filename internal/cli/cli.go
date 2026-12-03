@@ -50,7 +50,7 @@ func NewRoot(d Deps) *cobra.Command {
 	root.AddCommand(
 		initCmd(d),
 		upCmd(d), downCmd(d), whoCmd(d), attachCmd(d), statusCmd(d),
-		promptCmd(d), peekCmd(d),
+		promptCmd(d), peekCmd(d), watchCmd(d),
 		mailCmd(d),
 	)
 	return root
@@ -112,7 +112,8 @@ func (d Deps) load() (*project, error) {
 	return &project{
 		Root: root, Home: home, Config: cfg, Socket: socket, Tmux: tm,
 		Manager: &agent.Manager{Root: root, Home: home, Config: cfg, Tmux: tm, AwBin: d.AwBin},
-		Store:   &mail.Store{Root: filepath.Join(home, "mail"), Now: d.Now, MaxHops: cfg.Settings.MaxHops, Directory: cfg.Directory()},
+		Store: &mail.Store{Root: filepath.Join(home, "mail"), Now: d.Now, MaxHops: cfg.Settings.MaxHops,
+			Directory: cfg.Directory(), Policy: cfg.Policy, RateLimit: cfg.Settings.RateLimit},
 	}, nil
 }
 

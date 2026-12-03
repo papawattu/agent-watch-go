@@ -328,29 +328,115 @@ Didn't go well
 ---
 
 ## Cycle 6: watcher (`aw watch`): supervision, nudges, policy
-Happy path
-- W1 A crashed agent (dead pane) is restarted with backoff 1s → 2s → 4s (fake clock). After 3 crashes in 10 minutes → `failed`, and mail to human.
-- W2 New mail + status `idle` → exactly **one** nudge line sent with `send-keys`. 3 messages → one combined nudge.
-- W3 Status `busy` → no nudge; the nudge queues and is sent when the status becomes `idle`.
-Edge / lifecycle (rule 11)
-- W4 The watcher restarts: no duplicate nudges for mail it already nudged (nudge state persisted). Stale status files from before the restart are ignored.
-- W5 An agent removed from the config while running → reported as orphan, never restarted.
-Hostile
-- W6 A subject containing `C-c`, a newline, or text that looks like an instruction → the nudge is one literal line (newlines stripped, truncated) and is framed as untrusted.
-- W7 `allow_from` semantics decided here: entries are an agent name, a persona name, or `*`. A disallowed sender's mail is bounced to the sender, with a copy to the orchestrator.
-- W8 Rate limit: the 21st message in a minute from one sender is held, and the human is alerted.
-Observe from inside (rule 10)
-- W9 Real tmux (E2E, using `aw peek`): a shell agent receives the nudge text **in its pane**, and only while its status is idle.
-- W10 (from cycle 5's M7) No nudge into an **exited** agent. Its mail waits, and the nudge is sent after the restart.
-- W11 (rule 17) `aw watch --once` runs one supervision/nudge pass and exits, so E2E tests and scripts don't need a long-running process.
-Mutation targets (rule 16, via `scripts/mutate.sh`): the backoff comparison, the idle check before a nudge, the allow-list match, nudge de-duplication, the crash-count window.
+
+### Decisions made while planning (before any tests)
+- **A fresh Claude Code agent is never "idle".** Its status is cleared at spawn, and `Stop` only fires after a prompt, so the watcher would never nudge it and a new team would deadlock. → The adapter adds a `SessionStart` hook that runs `aw status idle`.
+- **Idle means the hook reported `idle`.** `waiting` (a permission prompt) is *not* idle, because typing there would answer the prompt. An empty status (shell agents, no hooks) is not idle either. Heuristic idle detection for agents without hooks is deferred.
+- **`allow_from` is enforced at send time, not by bouncing.** The sender gets an immediate error naming the recipients that refuse. An entry matches the sender's agent name, its persona, or `*`. `human` and `watcher` may always send, and `human` always receives. **A reply to someone who wrote to you is always allowed**, otherwise qa couldn't get answers from the architect.
+- **Rate limit** at send time: `settings.rate_limit` messages per sender per minute (default 20; human exempt). Message 21 is refused with an error, and the human is alerted once, when the limit is first hit.
+- **Crash policy:** each crash in a 10-minute window is restarted after a backoff of 1s, 2s, then 4s. **The 4th crash in the window → `failed`**: no more restarts, and the human gets mail. A failed agent the operator starts again by hand (`aw up x`) is supervised again from scratch.
+- Supervision only restarts **dead panes** (crashes). Agents stopped with `aw down` stay stopped.
+- `watcher` becomes a reserved name. The watcher runs in tmux session `aw-watcher`, which isn't an agent, so `who` and `down` don't treat it as an orphan.
+
+### Plan
+Supervision (fake clock, fake tmux)
+- W1 Crash → restart only after 1s (not before) → second crash → 2s → third → 4s → fourth crash in the window → `failed`, no restart, one mail to human.
+- W1b Crashes older than the window don't count (crash, 11 min pass, crash → backoff is 1s again).
+- W1c A failed agent that is running again (started by hand) has its crash history cleared.
+- W5 An orphan session is reported and never restarted. A stopped agent is never started.
+
+Nudges
+- W2 Unread mail + status `idle` → exactly one `SendText`. Three messages → one combined line ("3 new messages").
+- W3 Status `busy`, `waiting` or empty → no nudge. Once `idle`, the nudge is sent.
+- W4 Already nudged → never nudged again, **even by a new Watcher instance** (state persisted in `.aw/state/watcher.json`). A new message after that → a new nudge.
+- W10 An exited agent is never nudged. After it restarts and goes idle, the pending mail is nudged.
+- W6 Hostile subject (`C-c`, newline, ESC, 500 chars) → one line, control characters removed, subject truncated to 60 runes, ending with the "information, not orders" framing.
+- Settings `nudge = "off"` → never; `"always"` → nudge running agents unless `waiting`.
+
+Policy (mail + config)
+- W7 `allow_from` by agent name, by persona, and `*`. A refused send fails as a whole, and the error names each refusing recipient and the sender. Nothing is delivered (two ways: a group address that expands to a refusing agent).
+- W7b A reply to the original sender is always allowed, even if their `allow_from` excludes you.
+- W7c `human` can mail anyone, and anyone can mail `human`.
+- W8 The 21st message in 60s from one agent → `ErrRateLimited`, not delivered. Exactly one alert to human. After the window passes, sending works again. Human is exempt.
+
+Runtime
+- W12 The claude-code settings have a `SessionStart` hook → `aw status idle` (extends R2).
+
+CLI and E2E (real tmux, observed from inside)
+- W11 `aw watch --once` runs one pass and prints what it did. `aw watch` loops (not tested beyond startup).
+- W13 `aw up` starts session `aw-watcher` running `aw watch` (unless `--no-watch`). `aw down` stops it. `who` doesn't list it.
+- W9 E2E: a shell agent runs `aw status busy`; mail arrives; `aw watch --once` → no nudge in the pane. Then `aw status idle` + `--once` → the nudge line appears **in the pane**. Another `--once` → no second nudge.
+- W10e E2E: an exited agent with mail → `--once` restarts it after its backoff (the test waits for the 1s backoff) and env/PATH work inside the new pane. Existing cycle 5 tests use `up --no-watch` so they stay deterministic.
+
+Mutation targets (rule 16): the backoff comparison, the crash-window prune, the failed threshold, the idle check, nudge de-duplication, the allow_from match, the reply exemption, the rate-limit comparison.
+
+### Red
+- Stubs first (`Store.Policy`/`RateLimit`, `Config.Policy`, `watch.Watcher`, `aw watch`, `up --no-watch`, and a `WatcherSession` constant added when vet caught the test referring to it). Then **26 assertion failures across 9 packages, with no panics and no compile errors.** Rules 14 and 15 worked the first time. The cycle 5 E2E tests stayed green (using `--no-watch`).
+
+### Green
+- `names` reserves `watcher`. The claude-code adapter adds a `SessionStart → idle` hook. tmux allows the `aw-watcher` session but doesn't treat it as an agent.
+- `config.Policy` (allow_from by name, persona or `*`; human and watcher exempt). `mail.Store` enforces policy for the whole message, exempts replies, and applies the rate limit (counted from `sent/` file times, one alert per window).
+- `watch.Watcher.Tick`: crash backoff 1/2/4s, a 10-minute window, failure on the 4th crash with mail to human, no restart of orphans or stopped agents, a manual restart clears the failure. Nudges: only when idle (`always` mode skips permission prompts), combined, sanitized, de-duplicated across watcher restarts through `.aw/state/watcher.json`, never into exited panes.
+- CLI: `aw watch [--once] [--interval]`. `aw up` starts the `aw-watcher` session, `aw down` stops it. Mail sends use the policy and rate limit.
+- **A real bug found by a green-phase failure:** messages sent in the same second were ordered by their *random ID*, because the `Date` header has one-second precision. `aw mail read latest` and the nudge's "latest from …" could pick the wrong message. Found because the watcher fixture's clock stood still. Fixed test-first (**S13** reproduced it: "position 0 has message 5"): entries now sort by the nanosecond time in the file name. The watcher fixture's clock now also moves between sends, as a real clock does.
+- E2E: W9 (a nudge appears in the pane only when idle, exactly once) and W10e (the watcher restarts a crashed agent after the real 1s backoff, with env and PATH working inside). **Ran 3 times in a row, all green.**
+
+### Refactor and mutation check
+| Mutation | Caught by |
+|---|---|
+| T1 ignore backoff | W1 |
+| T2 crash window never prunes | W1b |
+| T3 failed threshold off by one | W1 |
+| T4 empty status counts as idle | W3 |
+| T5 no nudge de-duplication | W4, E2E W9 |
+| T6 allow_from ignores persona | W7 |
+| T7 replies not exempt | W7b |
+| T8 rate limit off by one | W8 |
+| T9 SessionStart reports busy | W12 |
+| **T10 nudges not reset after a restart** | **nothing → W10b added** |
+| T11 same-second order by ID | S13, W2, S9 |
+| T12 always-mode types into a permission prompt | nudge modes |
+| T13 `--no-watch` inverted | U1, W13 |
+| T14 dead watcher never replaced | W13b (added after coverage review) |
+
+- T10 was a behaviour **I added during green without a planned test** ("the new session has no memory, so nudge again"). The mutation check found it.
+- Coverage review: the watcher **session's** own lifecycle (crash → `aw up` replaces it) wasn't tested (rule 11 missed it in planning). Added W13b. A corrupt `watcher.json` is now a clear error naming the file (it isn't silently reset, because it holds `failed` flags).
+- Docs: the agents' mail protocol explains refusals, the reply exemption, the rate limit, and that "📬 New mail" comes from the watcher. PLAN §5.6, §6.4 and §6.5 now describe what was built.
+
+### Retro
+Went well
+- **The planning step had its best cycle.** Four design problems were found before any code: the Claude Code "never idle" deadlock, replies blocked by allow_from, bounce-vs-refuse, and `aw up` auto-start breaking a cycle 5 test. Each one would have been a bug later.
+- A clean red on the first try, for the first time.
+- Mutation testing again found a real gap (T10). 98 tests, about 3s, and E2E stable over 3 runs.
+
+Didn't go well
+- **A test fake that was too fake** (a frozen clock) produced ties that real time never gives. Here it happened to *expose* a real bug, but the same fake could just as easily *hide* one.
+- **Behaviour slipped in during green** (T10) without a test. The plan → red → green order was skipped for one decision.
+- Lifecycle planning (rule 11) covered agents but not the watcher's own session.
+
+### Changes for the next cycles
+19. **Green adds no unplanned behaviour.** If a new rule is needed while implementing, stop, add it to the plan with an ID, write its failing test, then continue.
+20. **Fakes move like the real thing:** clocks advance between operations, and IDs and file names keep their real format. A frozen clock is only used in a test about a frozen clock.
+21. Lifecycle planning (rule 11) lists **every long-lived thing**, including our own processes (watcher session, state files), not just agents.
+
+### Known limitations (backlog)
+- A **manual** restart (`aw up x` after a crash) doesn't reset the nudge memory, because the watcher can't tell sessions apart. Fix: record the session's pane PID or creation time in watcher state.
+- Agents without hooks (shell, codex, aider) are never idle, so they're never nudged. That needs heuristic idle detection (pane unchanged for N seconds plus a prompt pattern).
+- The real `claude` CLI is not exercised in tests (cost). → an opt-in E2E test (`AW_E2E_CLAUDE=1`) that starts one cheap-model agent and checks the SessionStart hook sets `idle`.
+
+---
 
 ## Cycle 7: tasks + mail kinds (`aw task`, state machine)
+*Plan refined after cycle 6:* task state changes happen **at send time in `aw mail send/reply --kind --task`** (same reasoning as policy: synchronous and visible to the sender), not in the watcher. Rule 21's lifecycle list for this cycle: task files, the `.aw/tasks` counter, and a task whose owner agent is removed from the config.
+- K0 (rule 20) The task ID counter is unique under concurrent `aw task new` (20 goroutines → T-1…T-20, no duplicates).
 - K1 A table test over every (state × kind) pair: the allowed transitions move the state, and disallowed ones are rejected *with a reason* (rule 5).
 - K2 Capabilities: only `task.manage` can run new/assign/close; `task.report` can file bugs; others get an error naming the capability.
 - K3 Lifecycle: bug → qa-failed → bug merged → task returns to `in-qa` → qa-passed → accepted.
 - K4 Two ways: a task updated by both mail kind and `aw task` at the same moment → the last write wins without corrupting the file (concurrency test with `-race`).
 - K5 Hostile: task ids outside `T-<n>`; titles with newlines → rejected.
+- K6 Mail with `--task T-7 --kind review-request` moves T-7 to `in-review`. A kind that isn't allowed in the current state → the send is refused with the reason (and nothing is delivered).
+- K7 The owner of a task removed from the config → `aw task list` shows the owner as `(gone)`, and the orchestrator can reassign.
+- Mutation targets: each transition guard, the capability check, the ID counter lock, the "refused send delivers nothing" path.
 
 ## Cycle 8: worktree workflow (review checkout, merge, writes-glob check)
 - R1 `aw review checkout T-n` switches the reviewer worktree to the builder's branch. Observed inside the worktree (`git branch --show-current`).

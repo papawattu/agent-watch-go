@@ -104,6 +104,8 @@ func hookSettings(awBin string) ([]byte, error) {
 		return []group{{Hooks: []hook{{Type: "command", Command: command(awBin, "status", state)}}}}
 	}
 	return json.MarshalIndent(map[string]any{"hooks": map[string][]group{
+		// A new session is idle; without this the watcher would never nudge a fresh agent.
+		"SessionStart":     status("idle"),
 		"UserPromptSubmit": status("busy"),
 		"Stop":             status("idle"),
 		"Notification":     status("waiting"),

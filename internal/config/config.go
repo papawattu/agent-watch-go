@@ -21,6 +21,7 @@ type Settings struct {
 	Nudge             string `toml:"nudge"` // off | idle | always
 	MaxHops           int    `toml:"max_hops"`
 	IntegrationBranch string `toml:"integration_branch"`
+	RateLimit         int    `toml:"rate_limit"` // messages per sender per minute
 }
 
 // Agent is one fully resolved team member.
@@ -157,6 +158,9 @@ func applyDefaults(s *Settings) {
 	if s.IntegrationBranch == "" {
 		s.IntegrationBranch = "main"
 	}
+	if s.RateLimit == 0 {
+		s.RateLimit = 20
+	}
 }
 
 // Agent looks up an agent by name.
@@ -176,4 +180,28 @@ func (c *Config) Directory() mail.Directory {
 		d.Agents = append(d.Agents, mail.AgentInfo{Name: a.Name, Persona: a.Persona.Name})
 	}
 	return d
+}
+
+// Policy reports whether recipient `to` accepts mail from `from` under its persona's allow_from.
+// An allow_from entry matches the sender's agent name, its persona, or "*". The human and the
+// watcher may always send, and the human always receives.
+func (c *Config) Policy(from, to string) error {
+	if from == mail.Human || from == mail.Watcher || to == mail.Human {
+		return nil
+	}
+	rcpt, ok := c.Agent(to)
+	if !ok {
+		return fmt.Errorf("unknown recipient %q", to)
+	}
+	sender, ok := c.Agent(from)
+	if !ok {
+		return fmt.Errorf("%s does not accept mail from unknown sender %q", to, from)
+	}
+	for _, a := range rcpt.Persona.Mail.AllowFrom {
+		if a == "*" || a == sender.Name || a == sender.Persona.Name {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s does not accept mail from %s (allow_from: %s)",
+		to, from, strings.Join(rcpt.Persona.Mail.AllowFrom, ", "))
 }

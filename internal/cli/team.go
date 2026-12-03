@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"text/tabwriter"
 
@@ -14,37 +15,54 @@ import (
 )
 
 func upCmd(d Deps) *cobra.Command {
-	return &cobra.Command{
+	var noWatch bool
+	c := &cobra.Command{
 		Use:   "up [agent...]",
-		Short: "Start the team (or the named agents)",
+		Short: "Start the team (or the named agents) and the watcher",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p, err := d.load()
 			if err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			if len(args) == 0 {
-				started, err := p.Manager.Up()
-				if len(started) > 0 {
-					fmt.Fprintf(out, "started: %s\n", strings.Join(started, ", "))
-				} else if err == nil {
-					fmt.Fprintln(out, "all agents already running")
-				}
+			if err := startAgents(out, p, args); err != nil {
 				return err
 			}
-			for _, a := range args {
-				switch err := p.Manager.Spawn(a); {
-				case errors.Is(err, agent.ErrRunning):
-					fmt.Fprintf(out, "%s already running\n", a)
-				case err != nil:
-					return err
-				default:
-					fmt.Fprintf(out, "started: %s\n", a)
-				}
+			if noWatch {
+				return nil
 			}
-			return nil
+			started, err := p.Manager.EnsureWatcher(watcherCommand(d))
+			if started {
+				fmt.Fprintln(out, "watcher started (aw-watcher)")
+			}
+			return err
 		},
 	}
+	c.Flags().BoolVar(&noWatch, "no-watch", false, "don't start the watcher")
+	return c
+}
+
+func startAgents(out io.Writer, p *project, names []string) error {
+	if len(names) == 0 {
+		started, err := p.Manager.Up()
+		if len(started) > 0 {
+			fmt.Fprintf(out, "started: %s\n", strings.Join(started, ", "))
+		} else if err == nil {
+			fmt.Fprintln(out, "all agents already running")
+		}
+		return err
+	}
+	for _, a := range names {
+		switch err := p.Manager.Spawn(a); {
+		case errors.Is(err, agent.ErrRunning):
+			fmt.Fprintf(out, "%s already running\n", a)
+		case err != nil:
+			return err
+		default:
+			fmt.Fprintf(out, "started: %s\n", a)
+		}
+	}
+	return nil
 }
 
 func downCmd(d Deps) *cobra.Command {
@@ -56,6 +74,11 @@ func downCmd(d Deps) *cobra.Command {
 			p, err := d.load()
 			if err != nil {
 				return err
+			}
+			if stoppedWatcher, err := p.Manager.StopWatcher(); err != nil {
+				return err
+			} else if stoppedWatcher {
+				fmt.Fprintln(cmd.OutOrStdout(), "watcher stopped")
 			}
 			stopped, err := p.Manager.Down()
 			if len(stopped) > 0 {

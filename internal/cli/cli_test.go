@@ -18,10 +18,12 @@ type env struct {
 	vars  map[string]string
 	tmux  *tmuxtest.Fake
 	execd [][]string
+	clk   time.Time // shared across invocations, +1s per Now() call
 }
 
 func newEnv(t *testing.T) *env {
-	return &env{t: t, root: t.TempDir(), vars: map[string]string{}, tmux: tmuxtest.New()}
+	return &env{t: t, root: t.TempDir(), vars: map[string]string{}, tmux: tmuxtest.New(),
+		clk: time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)}
 }
 
 // run executes aw with args as agent `as` ("" = human), feeding stdin.
@@ -35,14 +37,13 @@ func (e *env) runIn(as, stdin string, args ...string) (string, error) {
 	if as != "" {
 		vars["AW_AGENT"] = as
 	}
-	clk := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
 	root := NewRoot(Deps{
 		Stdout: &out, Stderr: &errb, Stdin: strings.NewReader(stdin),
 		Getenv: func(k string) string { return vars[k] },
 		Getwd:  func() (string, error) { return e.root, nil },
 		Tmux:   func(string) Tmux { return e.tmux },
 		Exec:   func(argv []string) error { e.execd = append(e.execd, argv); return nil },
-		Now:    func() time.Time { clk = clk.Add(time.Second); return clk },
+		Now:    func() time.Time { e.clk = e.clk.Add(time.Second); return e.clk },
 		AwBin:  "/bin/aw",
 	})
 	root.SetArgs(args)
@@ -112,7 +113,7 @@ func TestHomeDiscovery(t *testing.T) {
 	e.run("", "init")
 	sub := filepath.Join(e.root, "a", "b")
 	os.MkdirAll(sub, 0o755)
-	e2 := &env{t: t, root: sub, vars: map[string]string{}, tmux: e.tmux}
+	e2 := &env{t: t, root: sub, vars: map[string]string{}, tmux: e.tmux, clk: e.clk}
 	if out := e2.run("", "who"); !strings.Contains(out, "qa") {
 		t.Fatalf("walk-up discovery failed:\n%s", out)
 	}
@@ -128,17 +129,17 @@ func TestHomeDiscovery(t *testing.T) {
 func TestUpDown(t *testing.T) {
 	e := initialised(t)
 	os.WriteFile(filepath.Join(e.root, ".aw", "aw.toml"), []byte("[team]\norchestrator = 1\narchitect = 1\ndevops = 1\n"), 0o644)
-	if out := e.run("", "up", "devops"); !strings.Contains(out, "devops") || len(e.tmux.Created) != 1 {
+	if out := e.run("", "up", "--no-watch", "devops"); !strings.Contains(out, "devops") || len(e.tmux.Created) != 1 {
 		t.Fatalf("up devops: %s", out)
 	}
-	out := e.run("", "up")
+	out := e.run("", "up", "--no-watch")
 	if !strings.Contains(out, "architect") || !strings.Contains(out, "orchestrator") || len(e.tmux.Created) != 3 {
 		t.Fatalf("up: %s (created %d)", out, len(e.tmux.Created))
 	}
 	if out := e.run("", "who"); strings.Count(out, "running") != 3 {
 		t.Fatalf("who after up:\n%s", out)
 	}
-	e.fails("", "ghost", "up", "ghost")
+	e.fails("", "ghost", "up", "--no-watch", "ghost")
 	if out := e.run("", "down"); !strings.Contains(out, "devops") || len(e.tmux.Sessions) != 0 {
 		t.Fatalf("down: %s", out)
 	}
@@ -277,4 +278,60 @@ func TestPeek(t *testing.T) {
 		t.Fatalf("peek = %q", out)
 	}
 	e.fails("", "ghost", "peek", "ghost")
+}
+
+// W13
+func TestUpStartsWatcherAndDownStopsIt(t *testing.T) {
+	e := mainTeam(t)
+	e.run("", "up")
+	w, ok := e.tmux.Sessions["aw-watcher"]
+	if !ok || w.Dead {
+		t.Fatalf("up should start aw-watcher: %v", e.tmux.Sessions)
+	}
+	var cmd string
+	for _, c := range e.tmux.Created {
+		if c.Name == "aw-watcher" {
+			cmd = c.Cmd
+		}
+	}
+	if !strings.Contains(cmd, "/bin/aw") || !strings.Contains(cmd, "watch") {
+		t.Fatalf("watcher command: %q", cmd)
+	}
+	e.run("", "up") // idempotent: still one watcher
+	if out := e.run("", "who"); strings.Contains(out, "watcher") {
+		t.Fatalf("who must not list the watcher as an agent:\n%s", out)
+	}
+	e.run("", "down")
+	if e.tmux.HasSession("aw-watcher") || len(e.tmux.Sessions) != 0 {
+		t.Fatalf("down should stop everything: %v", e.tmux.Sessions)
+	}
+	e.run("", "up", "--no-watch")
+	if e.tmux.HasSession("aw-watcher") {
+		t.Fatal("--no-watch must not start the watcher")
+	}
+}
+
+// W11
+func TestWatchOnce(t *testing.T) {
+	e := mainTeam(t)
+	e.run("", "up", "--no-watch")
+	e.tmux.Sessions["aw-architect"].Dead = true
+	if out := e.run("", "watch", "--once"); !strings.Contains(out, "architect") || !strings.Contains(out, "restart") {
+		t.Fatalf("first pass should schedule a restart:\n%s", out)
+	}
+	if out := e.run("", "watch", "--once"); !strings.Contains(out, "restarted architect") || e.tmux.Sessions["aw-architect"].Dead {
+		t.Fatalf("second pass (later) should restart:\n%s", out)
+	}
+	e.run("orchestrator", "mail", "send", "architect", "-s", "hello", "-m", "x")
+	e.run("architect", "status", "idle")
+	if out := e.run("", "watch", "--once"); !strings.Contains(out, "nudged architect") || len(e.tmux.Sent["aw-architect"]) != 1 {
+		t.Fatalf("nudge pass:\n%s\nsent %v", out, e.tmux.Sent)
+	}
+}
+
+// W7 wired into the CLI with the default team's personas.
+func TestSendRespectsAllowFrom(t *testing.T) {
+	e := initialised(t)
+	e.fails("builder-1", "does not accept", "mail", "send", "product-owner", "-s", "hi", "-m", "x")
+	e.run("orchestrator", "mail", "send", "product-owner", "-s", "hi", "-m", "x")
 }
