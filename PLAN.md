@@ -433,6 +433,7 @@ Standing rules (added to by each retro):
 - Each phase is done only when its automated end-to-end smoke test passes (real binary, real tmux, shell personas).
 - During refactor, break key lines on purpose with `scripts/mutate.sh`. A test must fail for each one (non-compiling mutants don't count).
 - A panic during red is a test bug. Test helpers never call `t.Parallel()`, `t.Skip` or `os.Exit`.
+- Tests that start tmux servers run with a private `TMUX_TMPDIR` (`testenv.RunIsolated`), and the run fails if any server outlives the tests.
 
 The full history, with each cycle's red/green/refactor/retro and the rules it produced, is in `docs/tdd/LOG.md`.
 

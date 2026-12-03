@@ -317,6 +317,14 @@ Didn't go well
 16. Mutation checks always use `scripts/mutate.sh`. Each plan lists its mutation targets up front, and a cycle isn't done until every target is caught or marked INVALID with a reason.
 17. When writing a test shows that a user-facing command is missing, add it as a planned unit-tested feature (P-cases) in the same cycle, not as a test-only hack.
 
+### Addendum: test hygiene (found after committing cycle 5)
+- A check after the commit found **6 live tmux servers and 226 dead socket files** in the shared `/tmp/tmux-1000`. The live ones came from the two red runs that **panicked** (a panic skips `t.Cleanup`), confirming rule 15. The socket files came from *every* run: tmux doesn't remove a socket when its server exits.
+- Fix, with the detector first: `internal/testenv.RunIsolated` (used by TestMain in tmux, agent and e2e) gives each test binary its own `TMUX_TMPDIR`. After the run it **fails if any tmux server is still alive**, then removes the directory. A deliberately leaking test was caught ("1 tmux server(s) still running … [aw-leak-check]"), and then the leaking test was removed.
+- Result: a full `go test ./...` now leaves **0 files** in `/tmp/tmux-<uid>`. The litter from earlier runs was cleaned up; only the user's `default` socket remains.
+- The E2E env filter also dropped `TMUX_TMPDIR` (prefix `TMUX`), so it now drops only `TMUX=` and `TMUX_PANE=`.
+
+18. **Tests isolate shared machine state** (tmux sockets, and later git config or `$HOME` files) in a temp location, and **fail on leaks** instead of relying on cleanup that a panic can skip.
+
 ---
 
 ## Cycle 6: watcher (`aw watch`): supervision, nudges, policy

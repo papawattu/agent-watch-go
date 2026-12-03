@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"agent-watch/internal/testenv"
 )
 
 var awBin string
@@ -29,7 +31,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "building aw: %v\n%s", err, out)
 		os.Exit(1)
 	}
-	code := m.Run()
+	code := testenv.RunIsolated(m) // private TMUX_TMPDIR + leak check
 	os.RemoveAll(dir)
 	os.Exit(code)
 }
@@ -83,7 +85,8 @@ func (p *project) aw(as string, args ...string) (string, error) {
 	cmd := exec.Command(awBin, args...)
 	cmd.Dir = p.dir
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "AW_") && !strings.HasPrefix(kv, "TMUX") {
+		// Drop our own agent identity and tmux client vars, but keep TMUX_TMPDIR (test isolation).
+		if !strings.HasPrefix(kv, "AW_") && !strings.HasPrefix(kv, "TMUX=") && !strings.HasPrefix(kv, "TMUX_PANE=") {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}

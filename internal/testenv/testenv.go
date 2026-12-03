@@ -1,0 +1,46 @@
+// Package testenv isolates tests that start real tmux servers.
+package testenv
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+// RunIsolated runs a test binary with TMUX_TMPDIR pointing at a fresh directory, so tmux
+// sockets created by tests never land in the user's /tmp/tmux-<uid>. Afterwards it fails the
+// run if any tmux server is still alive (a leak: some test didn't clean up), kills it, and
+// removes the directory. Use it from TestMain: os.Exit(testenv.RunIsolated(m)).
+func RunIsolated(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "awtmux")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "testenv:", err)
+		return 1
+	}
+	defer os.RemoveAll(dir)
+	os.Setenv("TMUX_TMPDIR", dir)
+	os.Unsetenv("TMUX")
+	code := m.Run()
+	if leaks := liveServers(dir); len(leaks) > 0 {
+		fmt.Fprintf(os.Stderr, "testenv: %d tmux server(s) still running after tests (leak): %v\n", len(leaks), leaks)
+		if code == 0 {
+			code = 1
+		}
+	}
+	return code
+}
+
+// liveServers kills and returns every tmux server with a socket under dir.
+func liveServers(dir string) []string {
+	socks, _ := filepath.Glob(filepath.Join(dir, "tmux-*", "*"))
+	var live []string
+	for _, s := range socks {
+		if exec.Command("tmux", "-S", s, "list-sessions").Run() == nil {
+			live = append(live, filepath.Base(s))
+			exec.Command("tmux", "-S", s, "kill-server").Run()
+		}
+	}
+	return live
+}
