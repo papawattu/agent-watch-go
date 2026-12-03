@@ -258,9 +258,66 @@ Edge and hostile input
 # Re-planned tests for the next phases (refined using the history above)
 
 ## Cycle 5: automated end-to-end smoke test (rule 12), done before new features
-- X1 Build `bin/aw` in TestMain. Temp project with shell personas. `aw init` → `aw up` → **inside** the orchestrator pane run `aw mail send architect …` → `aw who` shows unread 1 → the architect pane runs `aw mail reply latest` → the orchestrator's thread has 2 messages → `aw down` → `who` all stopped, with no status left.
-- X2 Two projects at once: their sockets don't collide, and `down` in one doesn't touch the other.
-- X3 (rule 10) Agent restarts: kill the pane's process, `aw up` replaces the dead session, and the env and PATH still work inside it.
+
+### Plan (refined at the start of the cycle)
+While planning X1, it turned out the tests would have to work out the tmux socket name themselves to type into a pane. That duplicates internal logic, and a human needs the same thing anyway (the TUI's `p` key). So two small commands come first, driven by unit tests:
+- P1 `aw prompt <agent> <text...>` types the text literally into a running agent's pane, then presses Enter. Unknown agent → error naming it. Agent not running → error saying "not running" (tmux is not called).
+- P2 `aw peek <agent> [-n lines]` prints the last lines of the pane. Unknown or stopped agent → error.
+
+End-to-end tests (`e2e/`, real `aw` binary built in TestMain, real tmux, shell personas; skipped with `-short`, parallel):
+- X1 Full flow, **observed from inside** (rule 10): `init` → `up` → inside the orchestrator pane, `aw mail send architect …` → `who --json` shows architect unread=1 and orchestrator status set by `aw status` inside its pane → architect pane: `aw mail reply latest` → orchestrator `mail thread latest` has 2 messages → `down` → every agent stopped with status cleared.
+- X2 Two projects at once with the same agent names: their sockets differ, and `down` in A leaves B running.
+- X3 Lifecycle (rule 11): `aw prompt architect 'exit 7'` → `who` shows `exited` with exit_status 7 → `aw up` replaces it → inside the new pane, plain `aw who` works (PATH) and `$AW_AGENT` is correct.
+- X4 Hostile input: `aw prompt architect 'echo "$(printf x)"; C-c'` arrives literally (the shell runs it, and `C-c` is typed as text, not sent as an interrupt).
+
+Mutation targets (rule 13): the PATH export in prepare(), clearHookStatus in Down, the Dead check in Spawn.
+
+### Red
+- Stubs: added a `cli.Tmux` interface (the agent subset plus SendText and Capture) and `prompt`/`peek` commands returning TODO. Build and vet clean (rule 14).
+- First run: **the E2E helper panicked.** `newProject` called `t.Parallel()`, and X2 creates two projects. The panic aborted the package and hid the other 3 results. Fixed by moving skip + parallel into an `e2e(t)` helper that each test calls once.
+- Then a clean red: all 4 E2E tests and P1/P2 fail on assertions ("got TODO", `aw prompt … exit status 1`).
+- Added a hostile case to P1 before going green: prompt text like `ls -la --help` must not be parsed as flags.
+
+### Green
+- `aw prompt <agent> <text...>` (flag parsing stops after the agent name, sends literally, refuses agents that aren't running) and `aw peek <agent> [-n]`. All unit and **all 4 E2E tests green on the first run** (about 2.7s, parallel, each project on its own real tmux server).
+- The E2E tests watch panes with shell arithmetic markers (`echo SENT-$((40+2))` waits for `SENT-42`), so the echo of the typed command line can never count as a match.
+
+### Refactor and mutation check (rule 13)
+| Mutation | Caught by |
+|---|---|
+| M1 drop the PATH export | 4 tests incl. 2 E2E |
+| M2 keep status on `down` | E2E X1, G9 |
+| M3 never replace a dead session | E2E X3, G3b |
+| M4 non-literal send-keys | T2 |
+| M5 off-by-one max hops | S8 |
+| M6 mail sender ignores AW_AGENT | E2E X1, E1, E3 |
+| **M7 prompt into an *exited* agent** | **nothing → added a test (it now catches M7)** |
+| M8 readonly personas get edit tools | R1, R5, G1 |
+| M9 prompt text parsed as flags | P1 |
+| M10 prompt words joined without spaces | P1 |
+
+The mutation check had bugs of its own:
+1. Mutants that **didn't compile** were reported as "not caught" (grep only counted `--- FAIL`).
+2. It restored files with `git checkout`, which **can't restore an untracked file** (`pane.go`), so a mutant stayed in the tree until I noticed and restored it by hand.
+
+Both are fixed in `scripts/mutate.sh`, which restores from a copy using a trap and reports non-compiling mutants as INVALID. It's committed so later cycles don't rebuild it.
+
+### Retro
+Went well
+- **The E2E tests found no new product bugs**, so the cycle 4 fixes hold. Writing them turned up a **missing feature** (`prompt`/`peek`) that both humans and the TUI need. Testing drove the design.
+- Mutation testing paid off at once: 10 mutants, 1 real gap (M7).
+- The whole suite, including real tmux, git and E2E, still runs in about 3s.
+
+Didn't go well
+- **The third panic during red in five cycles** (nil stub → unchecked setup → helper calling `t.Parallel` twice). Each one hid other results. The cause was different each time; the effect was the same.
+- Hand-written test tools (the mutation loop) need the same care as product code. Mine broke twice in one cycle.
+
+### Changes for the next cycles
+15. **A panic during red is a test bug.** Fix it before recording red. Test helpers never call `t.Parallel()`, `t.Skip` or `os.Exit`; only the test's own first line does (through `e2e(t)` and similar).
+16. Mutation checks always use `scripts/mutate.sh`. Each plan lists its mutation targets up front, and a cycle isn't done until every target is caught or marked INVALID with a reason.
+17. When writing a test shows that a user-facing command is missing, add it as a planned unit-tested feature (P-cases) in the same cycle, not as a test-only hack.
+
+---
 
 ## Cycle 6: watcher (`aw watch`): supervision, nudges, policy
 Happy path
@@ -275,8 +332,10 @@ Hostile
 - W7 `allow_from` semantics decided here: entries are an agent name, a persona name, or `*`. A disallowed sender's mail is bounced to the sender, with a copy to the orchestrator.
 - W8 Rate limit: the 21st message in a minute from one sender is held, and the human is alerted.
 Observe from inside (rule 10)
-- W9 Real tmux: a shell agent receives the nudge text **in its pane**, and only while its status is idle.
-Mutation targets (rule 13): the backoff comparison, the idle check before a nudge, the allow-list match.
+- W9 Real tmux (E2E, using `aw peek`): a shell agent receives the nudge text **in its pane**, and only while its status is idle.
+- W10 (from cycle 5's M7) No nudge into an **exited** agent. Its mail waits, and the nudge is sent after the restart.
+- W11 (rule 17) `aw watch --once` runs one supervision/nudge pass and exits, so E2E tests and scripts don't need a long-running process.
+Mutation targets (rule 16, via `scripts/mutate.sh`): the backoff comparison, the idle check before a nudge, the allow-list match, nudge de-duplication, the crash-count window.
 
 ## Cycle 7: tasks + mail kinds (`aw task`, state machine)
 - K1 A table test over every (state × kind) pair: the allowed transitions move the state, and disallowed ones are rejected *with a reason* (rule 5).

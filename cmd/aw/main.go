@@ -8,7 +8,6 @@ import (
 	"syscall"
 	"time"
 
-	"agent-watch/internal/agent"
 	"agent-watch/internal/cli"
 	"agent-watch/internal/tmux"
 )
@@ -22,7 +21,7 @@ func main() {
 		Stdout: os.Stdout, Stderr: os.Stderr, Stdin: os.Stdin,
 		Getenv: os.Getenv,
 		Getwd:  os.Getwd,
-		Tmux:   func(socket string) agent.Tmux { return tmux.New(socket) },
+		Tmux:   func(socket string) cli.Tmux { return tmux.New(socket) },
 		Exec: func(argv []string) error {
 			bin, err := exec.LookPath(argv[0])
 			if err != nil {

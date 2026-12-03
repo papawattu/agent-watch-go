@@ -19,13 +19,20 @@ import (
 	"agent-watch/internal/persona"
 )
 
+// Tmux is what the CLI needs from tmux: the agent manager's subset plus typing and reading panes.
+type Tmux interface {
+	agent.Tmux
+	SendText(name, text string) error
+	Capture(name string, lines int, ansi bool) (string, error)
+}
+
 // Deps are the outside-world dependencies, injected so the CLI can run in tests.
 type Deps struct {
 	Stdout, Stderr io.Writer
 	Stdin          io.Reader
 	Getenv         func(string) string
 	Getwd          func() (string, error)
-	Tmux           func(socket string) agent.Tmux
+	Tmux           func(socket string) Tmux
 	Exec           func(argv []string) error // replaces the process (attach)
 	Now            func() time.Time
 	AwBin          string
@@ -43,6 +50,7 @@ func NewRoot(d Deps) *cobra.Command {
 	root.AddCommand(
 		initCmd(d),
 		upCmd(d), downCmd(d), whoCmd(d), attachCmd(d), statusCmd(d),
+		promptCmd(d), peekCmd(d),
 		mailCmd(d),
 	)
 	return root
@@ -58,6 +66,7 @@ type project struct {
 	Root, Home string
 	Config     *config.Config
 	Socket     string
+	Tmux       Tmux
 	Manager    *agent.Manager
 	Store      *mail.Store
 }
@@ -101,7 +110,7 @@ func (d Deps) load() (*project, error) {
 	socket := socketFor(root)
 	tm := d.Tmux(socket)
 	return &project{
-		Root: root, Home: home, Config: cfg, Socket: socket,
+		Root: root, Home: home, Config: cfg, Socket: socket, Tmux: tm,
 		Manager: &agent.Manager{Root: root, Home: home, Config: cfg, Tmux: tm, AwBin: d.AwBin},
 		Store:   &mail.Store{Root: filepath.Join(home, "mail"), Now: d.Now, MaxHops: cfg.Settings.MaxHops, Directory: cfg.Directory()},
 	}, nil

@@ -23,9 +23,12 @@ type Fake struct {
 	Created  []Created
 	Killed   []string
 	Sent     map[string][]string // session -> texts sent
+	Screens  map[string]string   // session -> what Capture returns
 }
 
-func New() *Fake { return &Fake{Sessions: map[string]*tmux.Session{}, Sent: map[string][]string{}} }
+func New() *Fake {
+	return &Fake{Sessions: map[string]*tmux.Session{}, Sent: map[string][]string{}, Screens: map[string]string{}}
+}
 
 func (f *Fake) NewSession(name, dir string, env map[string]string, cmd string) error {
 	f.mu.Lock()
@@ -77,4 +80,11 @@ func (f *Fake) SendText(name, text string) error {
 	return nil
 }
 
-func (f *Fake) Capture(name string, lines int, ansi bool) (string, error) { return "", nil }
+func (f *Fake) Capture(name string, lines int, ansi bool) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.Sessions[name]; !ok {
+		return "", errors.New("no session")
+	}
+	return f.Screens[name], nil
+}

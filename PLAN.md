@@ -399,7 +399,7 @@ Top-level commands: `aw init`, `aw watch`, `aw up [agent]` (start the team, laun
 
 ## 9. Milestones
 
-**Status (2026-12-03):** Phase 0 ✅, Phase 1 ✅ (tmux + personas + shell/claude-code adapters), Phase 2 ✅ (mail core + CLI). 68 tests, 83% coverage. Next: cycle 5 (automated end-to-end test), then Phase 4 (watcher). See `docs/tdd/LOG.md`.
+**Status (2026-12-03):** Phase 0 ✅, Phase 1 ✅ (tmux + personas + shell/claude-code adapters), Phase 2 ✅ (mail core + CLI, `aw prompt`/`aw peek`), automated end-to-end tests ✅. Next: cycle 6 (Phase 4 watcher). See `docs/tdd/LOG.md`.
 
 | Phase | Scope | Done when |
 |---|---|---|
@@ -431,7 +431,8 @@ Standing rules (added to by each retro):
 - **Observe from inside:** anything that crosses into tmux, git or a shell has an integration test that checks the result as the agent sees it (inside the pane or worktree). This rule exists because unit tests passed while `aw` was missing from PATH in real sessions.
 - Every piece of state has a lifecycle test (create → change → stop → restart → stale leftovers).
 - Each phase is done only when its automated end-to-end smoke test passes (real binary, real tmux, shell personas).
-- During refactor, break 2–3 key lines on purpose. A test must fail for each one.
+- During refactor, break key lines on purpose with `scripts/mutate.sh`. A test must fail for each one (non-compiling mutants don't count).
+- A panic during red is a test bug. Test helpers never call `t.Parallel()`, `t.Skip` or `os.Exit`.
 
 The full history, with each cycle's red/green/refactor/retro and the rules it produced, is in `docs/tdd/LOG.md`.
 

@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"agent-watch/internal/agent"
 	"agent-watch/internal/tmux/tmuxtest"
 )
 
@@ -41,7 +40,7 @@ func (e *env) runIn(as, stdin string, args ...string) (string, error) {
 		Stdout: &out, Stderr: &errb, Stdin: strings.NewReader(stdin),
 		Getenv: func(k string) string { return vars[k] },
 		Getwd:  func() (string, error) { return e.root, nil },
-		Tmux:   func(string) agent.Tmux { return e.tmux },
+		Tmux:   func(string) Tmux { return e.tmux },
 		Exec:   func(argv []string) error { e.execd = append(e.execd, argv); return nil },
 		Now:    func() time.Time { clk = clk.Add(time.Second); return clk },
 		AwBin:  "/bin/aw",
@@ -239,4 +238,43 @@ func TestAttach(t *testing.T) {
 		t.Fatalf("exec: %v", e.execd)
 	}
 	e.fails("", "ghost", "attach", "ghost")
+}
+
+func mainTeam(t *testing.T) *env {
+	e := initialised(t)
+	if err := os.WriteFile(filepath.Join(e.root, ".aw", "aw.toml"), []byte("[team]\norchestrator = 1\narchitect = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+// P1
+func TestPrompt(t *testing.T) {
+	e := mainTeam(t)
+	e.fails("", "not running", "prompt", "architect", "hello")
+	if len(e.tmux.Sent) != 0 {
+		t.Fatal("tmux must not be called for a stopped agent")
+	}
+	e.fails("", "ghost", "prompt", "ghost", "hello")
+	e.run("", "up")
+	e.run("", "prompt", "architect", "echo", "hi; C-c")
+	e.run("", "prompt", "architect", "ls", "-la", "--help")
+	// M7 (cycle 5 mutation check): an exited agent's pane is dead, so typing into it is refused.
+	e.tmux.Sessions["aw-orchestrator"].Dead = true
+	e.fails("", "not running", "prompt", "orchestrator", "hello")
+	if got := strings.Join(e.tmux.Sent["aw-architect"], "|"); got != "echo hi; C-c|ls -la --help" {
+		t.Fatalf("sent %q", got)
+	}
+}
+
+// P2
+func TestPeek(t *testing.T) {
+	e := mainTeam(t)
+	e.fails("", "not running", "peek", "architect")
+	e.run("", "up")
+	e.tmux.Screens["aw-architect"] = "line one\nline two\n"
+	if out := e.run("", "peek", "architect", "-n", "5"); out != "line one\nline two\n" {
+		t.Fatalf("peek = %q", out)
+	}
+	e.fails("", "ghost", "peek", "ghost")
 }

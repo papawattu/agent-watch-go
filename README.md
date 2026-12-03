@@ -9,6 +9,8 @@ aw init               # .aw/aw.toml + .aw/personas/*.md
 aw up                 # start the team (builder/reviewer/qa need a git repo with a commit)
 aw who                # agents, state, hook status, unread mail
 aw attach builder-1   # watch or steer an agent (C-b d to detach)
+aw peek builder-1     # print the last lines of its screen
+aw prompt builder-1 "run the tests"   # type a line into its session
 aw mail send orchestrator -s "New feature" -m "..."   # you are 'human'
 aw mail inbox
 aw down
@@ -16,4 +18,5 @@ aw down
 
 Design: [PLAN.md](PLAN.md). How it was built (TDD cycles and retros): [docs/tdd/LOG.md](docs/tdd/LOG.md).
 
-Tests: `make test-short` (unit), `make test` (with real tmux/git, `-race`).
+Tests: `make test-short` (unit), `make test` (everything incl. real tmux/git and e2e, `-race`), `make e2e`.
+Mutation spot-check: `scripts/mutate.sh <file> <old> <new> [label]`.

@@ -1,0 +1,231 @@
+// Package e2e runs the real aw binary against real tmux with shell personas (no LLM calls).
+package e2e
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+var awBin string
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	if testing.Short() {
+		os.Exit(m.Run()) // every test skips itself
+	}
+	dir, err := os.MkdirTemp("", "aw-e2e-bin-")
+	if err != nil {
+		panic(err)
+	}
+	awBin = filepath.Join(dir, "aw")
+	if out, err := exec.Command("go", "build", "-o", awBin, "../cmd/aw").CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "building aw: %v\n%s", err, out)
+		os.Exit(1)
+	}
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+type project struct {
+	t   *testing.T
+	dir string
+}
+
+// e2e marks a test as end-to-end: skipped with -short or without tmux, run in parallel.
+// Call it once, first, in every test.
+func e2e(t *testing.T) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("e2e (-short)")
+	}
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	t.Parallel()
+}
+
+// newProject creates a project whose agents all run bash (shell runtime).
+func newProject(t *testing.T, agents ...string) *project {
+	t.Helper()
+	p := &project{t: t, dir: t.TempDir()}
+	p.must("init")
+	var cfg strings.Builder
+	cfg.WriteString("[settings]\nproject = \"e2e\"\n")
+	for _, a := range agents {
+		persona := filepath.Join(p.dir, ".aw", "personas", a+".md")
+		b, err := os.ReadFile(persona)
+		if err != nil {
+			t.Fatalf("persona %s: %v", a, err)
+		}
+		b = []byte(strings.Replace(string(b), "\nname: "+a+"\n", "\nname: "+a+"\nruntime: shell\n", 1))
+		if err := os.WriteFile(persona, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&cfg, "[[agent]]\nname = %q\npersona = %q\ncmd = \"bash --norc --noprofile\"\n", a, a)
+	}
+	if err := os.WriteFile(filepath.Join(p.dir, ".aw", "aw.toml"), []byte(cfg.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.aw("", "down") })
+	return p
+}
+
+// aw runs the binary in the project dir as agent `as` ("" = human).
+func (p *project) aw(as string, args ...string) (string, error) {
+	cmd := exec.Command(awBin, args...)
+	cmd.Dir = p.dir
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "AW_") && !strings.HasPrefix(kv, "TMUX") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	if as != "" {
+		cmd.Env = append(cmd.Env, "AW_AGENT="+as)
+	}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func (p *project) must(args ...string) string {
+	p.t.Helper()
+	out, err := p.aw("", args...)
+	if err != nil {
+		p.t.Fatalf("aw %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return out
+}
+
+func (p *project) mustAs(as string, args ...string) string {
+	p.t.Helper()
+	out, err := p.aw(as, args...)
+	if err != nil {
+		p.t.Fatalf("[%s] aw %s: %v\n%s", as, strings.Join(args, " "), err, out)
+	}
+	return out
+}
+
+// inPane types a command line into an agent's pane and waits until want appears in the pane.
+// Use shell arithmetic in want (e.g. $((40+2)) -> 42) so the typed line itself can't match.
+func (p *project) inPane(agent, line, want string) string {
+	p.t.Helper()
+	p.must("prompt", agent, line)
+	var out string
+	for i := 0; i < 50; i++ {
+		out, _ = p.aw("", "peek", agent, "-n", "40")
+		if strings.Contains(out, want) {
+			return out
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	p.t.Fatalf("pane %s never showed %q:\n%s", agent, want, out)
+	return ""
+}
+
+type who struct {
+	Name, Persona, State, Status string
+	ExitStatus                   int `json:"exit_status"`
+	Unread                       int
+}
+
+func (p *project) who() map[string]who {
+	p.t.Helper()
+	var rows []who
+	if err := json.Unmarshal([]byte(p.must("who", "--json")), &rows); err != nil {
+		p.t.Fatal(err)
+	}
+	m := map[string]who{}
+	for _, r := range rows {
+		m[r.Name] = r
+	}
+	return m
+}
+
+func eventually(t *testing.T, what string, f func() bool) {
+	t.Helper()
+	for i := 0; i < 50; i++ {
+		if f() {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// X1
+func TestE2EMailFlowFromInsideSessions(t *testing.T) {
+	e2e(t)
+	p := newProject(t, "orchestrator", "architect")
+	p.must("up")
+
+	p.inPane("orchestrator", "aw status busy && aw mail send architect -s 'Design T-1' --kind design --task T-1 -m 'Need an ADR' && echo SENT-$((40+2))", "SENT-42")
+	w := p.who()
+	if w["architect"].Unread != 1 || w["orchestrator"].Status != "busy" || w["architect"].State != "running" {
+		t.Fatalf("who after send: %+v", w)
+	}
+
+	p.inPane("architect", "aw mail reply latest --kind design -m 'ADR-0001 ready' && echo REPLIED-$((40+2))", "REPLIED-42")
+	th := p.mustAs("orchestrator", "mail", "thread", "latest")
+	if !strings.Contains(th, "Need an ADR") || !strings.Contains(th, "ADR-0001 ready") || !strings.Contains(th, "From: architect") {
+		t.Fatalf("thread:\n%s", th)
+	}
+
+	p.must("down")
+	for name, r := range p.who() {
+		if r.State != "stopped" || r.Status != "-" {
+			t.Errorf("%s after down: %+v", name, r)
+		}
+	}
+}
+
+// X2
+func TestE2ETwoProjectsDoNotCollide(t *testing.T) {
+	e2e(t)
+	a := newProject(t, "architect")
+	b := newProject(t, "architect")
+	a.must("up")
+	b.must("up")
+	a.inPane("architect", "echo PROJ=A-$((1+1))", "PROJ=A-2")
+	b.inPane("architect", "echo PROJ=B-$((1+2))", "PROJ=B-3")
+	if out := a.must("peek", "architect"); strings.Contains(out, "PROJ=B-3") {
+		t.Fatal("project A sees project B's pane")
+	}
+	a.must("down")
+	if a.who()["architect"].State != "stopped" || b.who()["architect"].State != "running" {
+		t.Fatalf("down in A affected B: A=%+v B=%+v", a.who()["architect"], b.who()["architect"])
+	}
+}
+
+// X3
+func TestE2ECrashAndRestart(t *testing.T) {
+	e2e(t)
+	p := newProject(t, "architect")
+	p.must("up")
+	p.must("prompt", "architect", "exit 7")
+	eventually(t, "architect exited(7)", func() bool {
+		r := p.who()["architect"]
+		return r.State == "exited" && r.ExitStatus == 7
+	})
+	if out := p.must("up"); !strings.Contains(out, "architect") {
+		t.Fatalf("up should restart the dead agent: %s", out)
+	}
+	out := p.inPane("architect", `echo "A=$AW_AGENT W=$(aw who --json | head -c 1)Z"`, "W=[Z")
+	if !strings.Contains(out, "A=architect W=[Z") {
+		t.Fatalf("restarted pane env/PATH:\n%s", out)
+	}
+}
+
+// X4
+func TestE2EPromptIsLiteral(t *testing.T) {
+	e2e(t)
+	p := newProject(t, "architect")
+	p.must("up")
+	p.inPane("architect", `printf 'R=%s\n' "$((6*7))" C-c`, "R=C-c")
+}
