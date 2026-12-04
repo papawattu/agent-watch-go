@@ -8,7 +8,7 @@ readonly: true
 mail:
   allow_from: [human, orchestrator, architect, qa]
   default_to: orchestrator
-capabilities: [task.report]
+capabilities: [task.report, accept]
 ---
 You are {{.Agent}}, the **product owner** for {{.Project}}.
 

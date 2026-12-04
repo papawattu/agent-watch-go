@@ -369,3 +369,62 @@ func TestCorruptStateFile(t *testing.T) {
 		t.Fatalf("want error naming watcher.json, got %v", err)
 	}
 }
+
+// R2c + D18: each violating file is reported once; a fixed-then-returning file is reported again.
+func TestWriteViolationsReportedOnce(t *testing.T) {
+	fx := setup(t, "[team]\norchestrator = 1\nqa = 1\n")
+	v := map[string][]string{"qa": {"src/x.go"}}
+	fx.w.Violations = func() (map[string][]string, error) { return v, nil }
+	fx.w.ReportTo = []string{"orchestrator"}
+	inbox := func() []mail.Entry {
+		es, err := fx.store.List("orchestrator", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return es
+	}
+	last := func() *mail.Message { es := inbox(); return es[len(es)-1].Message }
+
+	r := fx.tick()
+	if len(inbox()) != 1 || r.Violations["qa"] == nil {
+		t.Fatalf("want one report, got %d mails, report %v", len(inbox()), r.Violations)
+	}
+	m := last()
+	if m.From != mail.Watcher || m.Kind != "status" || !strings.Contains(m.Subject, "qa") || !strings.Contains(m.Body, "src/x.go") {
+		t.Fatalf("report mail: %+v", m)
+	}
+	fx.clk.Add(time.Second)
+	fx.tick()
+	fx.w = fx.newWatcher() // a restarted watcher remembers what it reported
+	fx.w.Violations = func() (map[string][]string, error) { return v, nil }
+	fx.w.ReportTo = []string{"orchestrator"}
+	fx.tick()
+	if len(inbox()) != 1 {
+		t.Fatalf("reported again without a change: %d mails", len(inbox()))
+	}
+
+	v = map[string][]string{"qa": {"src/x.go", "src/y.go"}}
+	fx.clk.Add(time.Second)
+	fx.tick()
+	if len(inbox()) != 2 || !strings.Contains(last().Body, "src/y.go") || strings.Contains(last().Body, "src/x.go") {
+		t.Fatalf("only the new file should be reported: %d mails, last %q", len(inbox()), last().Body)
+	}
+
+	v = map[string][]string{}
+	fx.clk.Add(time.Second)
+	fx.tick()
+	v = map[string][]string{"qa": {"src/x.go"}}
+	fx.clk.Add(time.Second)
+	fx.tick()
+	if len(inbox()) != 3 || !strings.Contains(last().Body, "src/x.go") {
+		t.Fatalf("a violation that comes back should be reported again: %d mails", len(inbox()))
+	}
+}
+
+func TestViolationCheckErrorsAreReturned(t *testing.T) {
+	fx := setup(t, "[team]\norchestrator = 1\n")
+	fx.w.Violations = func() (map[string][]string, error) { return nil, os.ErrPermission }
+	if _, err := fx.w.Tick(); err == nil || !strings.Contains(err.Error(), "writes check") {
+		t.Fatalf("want error naming the writes check, got %v", err)
+	}
+}

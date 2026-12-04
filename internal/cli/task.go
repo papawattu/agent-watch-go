@@ -167,9 +167,13 @@ func taskStartCmd(d Deps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			t, err := p.Tasks.Start(me, args[0])
+			t, err := p.Tasks.Start(me, args[0], p.branchHook)
 			if err != nil {
 				return err
+			}
+			if t.Branch != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s is %s on branch %s\n", t.ID, t.State, t.Branch)
+				return nil
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s is %s\n", t.ID, t.State)
 			return nil
@@ -319,7 +323,7 @@ func taskMineCmd(d Deps) *cobra.Command {
 			}
 			var out []*task.Task
 			for _, t := range all {
-				if t.Open() && t.Owner == me {
+				if t.Open() && (t.Owner == me || (t.Reviewer == me && t.State == task.InReview)) {
 					out = append(out, t)
 				}
 			}
@@ -347,6 +351,9 @@ func taskShowCmd(d Deps) *cobra.Command {
 				t.ID, t.Title, t.Type, t.State, who(p, t.Owner), who(p, t.Reviewer))
 			if t.Spec != "" {
 				fmt.Fprintf(w, "Spec: %s\n", t.Spec)
+			}
+			if t.Branch != "" {
+				fmt.Fprintf(w, "Branch: %s\n", t.Branch)
 			}
 			if t.Parent != "" {
 				fmt.Fprintf(w, "Bug for: %s\n", t.Parent)

@@ -52,7 +52,7 @@ func NewRoot(d Deps) *cobra.Command {
 		initCmd(d),
 		upCmd(d), downCmd(d), whoCmd(d), attachCmd(d), statusCmd(d),
 		promptCmd(d), peekCmd(d), watchCmd(d),
-		mailCmd(d), taskCmd(d),
+		mailCmd(d), taskCmd(d), reviewCmd(d), mergeCmd(d), checkCmd(d),
 	)
 	return root
 }
@@ -111,7 +111,10 @@ func (d Deps) load() (*project, error) {
 	root := filepath.Dir(home)
 	socket := socketFor(root)
 	tm := d.Tmux(socket)
-	tasks := &task.Board{Dir: filepath.Join(home, "tasks"), Now: d.Now}
+	tasks := &task.Board{Dir: filepath.Join(home, "tasks"), Now: d.Now, Can: func(agent, capability string) bool {
+		a, ok := cfg.Agent(agent)
+		return ok && a.Persona.Has(capability)
+	}}
 	return &project{
 		Root: root, Home: home, Config: cfg, Socket: socket, Tmux: tm,
 		Manager: &agent.Manager{Root: root, Home: home, Config: cfg, Tmux: tm, AwBin: d.AwBin},

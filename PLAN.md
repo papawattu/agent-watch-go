@@ -121,7 +121,7 @@ readonly: false
 mail:
   allow_from: ["orchestrator", "reviewer", "architect", "human"]
   default_to: orchestrator
-capabilities: []                # e.g. ["task.manage"], ["task.report"], ["team.scale"], ["merge"]
+capabilities: []                # task.manage, task.report, team.scale, merge, review, qa, accept
 ---
 You are {{.Agent}}, a builder on a team of AI agents working on {{.Project}}.
 
@@ -187,9 +187,13 @@ Where a runtime can't enforce `writes`, the watcher checks it after the fact: fo
 ### 5.5 Workspaces
 
 - `workspace = "worktree"`: the watcher runs `git worktree add .aw/worktrees/<agent> -b aw/<agent>/base`. Builders create a branch per task in it. This lets builders work in parallel without conflicts.
-- The reviewer gets its own worktree and runs `aw review checkout <task>` to switch to the branch under review.
+- `aw task start T-n` puts the owner's worktree on `aw/<agent>/T-n` (created from the integration branch). If git refuses, for example because of uncommitted changes, the task doesn't start.
+- The reviewer gets its own worktree and runs `aw review checkout <task>`, which checks the task's branch out **detached** (a branch can only be checked out in one worktree, and the builder's has it).
+- devops runs `aw merge T-n` in the main checkout. It requires an approved task, the integration branch, and no changes to tracked files. It runs `git merge --no-ff`. A conflict is aborted (main untouched) and sent back to the builder as `changes-requested`; a clean merge mails `merged` to the orchestrator and qa, cc the builder.
+- **Writes check** (`aw check`, and the watcher on every pass): for worktree agents, uncommitted and untracked files, plus commits since the integration branch unless HEAD is detached or another agent's `aw/` branch, are matched against the persona's `writes` globs. Each violating file is mailed to the orchestrator once.
 - qa gets its own worktree. The watcher fast-forwards it to the integration branch after each merge, so qa always tests what was actually merged.
 - devops works in the main checkout and is the only persona with the `merge` capability.
+- **Who may send which kind** is checked when the mail is sent, using capabilities: `review-request` only from the task's owner; `approved`/`changes-requested` need `review` (and must come from the task's reviewer, if one is set); `merged` needs `merge` (as does `changes-requested` on an approved task, which is how a merge conflict is sent back); `qa-passed`/`qa-failed` need `qa`; `accepted`/`rejected` need `accept`. The human may send anything.
 - Each agent has a persistent notes file `.aw/notes/<agent>.md`. Its persona tells it to keep the file up to date, so the agent can pick up where it left off after a restart.
 
 ### 5.6 Supervision (the watcher)
@@ -273,7 +277,9 @@ aw task list|mine|show <id>              # everyone
 aw task start <id>                       # the task's owner
 aw task new|assign|block|unblock|close   # orchestrator (task.manage); assign mails the owner
 aw task report -s "..." --for T-7        # qa, product-owner (task.report): file a bug
-aw review checkout <task>                # reviewer
+aw review checkout <task>                # reviewer (review): detached checkout of the task branch
+aw merge <task>                          # devops (merge)
+aw check                                 # files changed outside writes globs
 aw team request scale <persona> <n>      # needs team.scale; human approves
 ```
 `--json` on every listing command gives agents output they can parse reliably.
@@ -399,7 +405,7 @@ Top-level commands: `aw init`, `aw watch`, `aw up [agent]` (start the team, laun
 
 ## 9. Milestones
 
-**Status (2026-12-04):** Phase 0 ✅, Phase 1 ✅, Phase 2 ✅, end-to-end tests ✅, Phase 4 watcher ✅ (supervision, nudges, `allow_from`, rate limit; not yet heuristic idle detection or the control socket), Phase 4b tasks ✅ (state machine driven by mail at send time, bugs, capabilities). Next: cycle 8 (worktree workflow). See `docs/tdd/LOG.md`.
+**Status (2026-12-04):** Phase 0 ✅, Phase 1 ✅, Phase 2 ✅, end-to-end tests ✅, Phase 4 watcher ✅ (supervision, nudges, `allow_from`, rate limit; not yet heuristic idle detection or the control socket), Phase 4b tasks ✅ (state machine driven by mail at send time, bugs, capabilities), worktree workflow ✅ (kind permissions, task branches, review checkout, merge, writes check). Not yet: qa worktree fast-forward after merges, the `scripts/demo.sh` full-workflow run. Next: cycle 9 (TUI). See `docs/tdd/LOG.md`.
 
 | Phase | Scope | Done when |
 |---|---|---|

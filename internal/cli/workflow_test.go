@@ -1,0 +1,232 @@
+package cli
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// gitProject is an initialised project inside a git repo with one commit. The git identity
+// comes from testenv (D17). .aw/ stays untracked, as in a fresh real project.
+func gitProject(t *testing.T) *env {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("integration test (-short)")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	e := initialised(t)
+	e.git(e.root, "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(e.root, "README.md"), []byte("hello\n"), 0o644)
+	e.git(e.root, "add", "README.md")
+	e.git(e.root, "commit", "-q", "-m", "init")
+	return e
+}
+
+func (e *env) git(dir string, args ...string) string {
+	e.t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+	if err != nil {
+		e.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (e *env) worktree(agent string) string {
+	return filepath.Join(e.root, ".aw", "worktrees", agent)
+}
+
+func (e *env) commit(dir, file, content, msg string) {
+	e.t.Helper()
+	os.MkdirAll(filepath.Dir(filepath.Join(dir, file)), 0o755)
+	os.WriteFile(filepath.Join(dir, file), []byte(content), 0o644)
+	e.git(dir, "add", "-A")
+	e.git(dir, "commit", "-q", "-m", msg)
+}
+
+func (e *env) latest(box string) string {
+	e.t.Helper()
+	return e.run(box, "mail", "read", "latest")
+}
+
+// toReview takes T-1 from new to in-review, with builder-1 committing feature.go on its task branch.
+func (e *env) toReview() {
+	e.t.Helper()
+	e.run("", "task", "new", "-s", "Feature")
+	e.run("orchestrator", "task", "assign", "T-1", "builder-1", "--reviewer", "reviewer")
+	e.run("builder-1", "task", "start", "T-1")
+	e.commit(e.worktree("builder-1"), "feature.go", "package feature\n", "feature")
+	e.run("builder-1", "mail", "send", "reviewer", "-s", "Review T-1", "--kind", "review-request", "--task", "T-1", "-m", "please")
+}
+
+// R0 through the CLI: the cycle 7 bypass is closed.
+func TestBuilderCannotApproveOwnWork(t *testing.T) {
+	e := initialised(t)
+	e.run("", "task", "new", "-s", "Feature")
+	e.run("", "task", "assign", "T-1", "builder-1", "--reviewer", "reviewer")
+	e.fails("builder-2", "owner", "mail", "send", "reviewer", "-s", "rr", "--kind", "review-request", "--task", "T-1", "-m", "x")
+	e.run("builder-1", "mail", "send", "reviewer", "-s", "rr", "--kind", "review-request", "--task", "T-1", "-m", "x")
+	e.fails("builder-1", "review", "mail", "send", "devops", "-s", "ok", "--kind", "approved", "--task", "T-1", "-m", "self")
+	if n := countFiles(filepath.Join(e.root, ".aw", "mail", "devops", "new")); n != 0 {
+		t.Fatalf("refused approval delivered (%d)", n)
+	}
+	e.run("reviewer", "mail", "reply", "latest", "--kind", "approved", "-m", "LGTM")
+	if s := taskState(t, e, "T-1"); s != "approved" {
+		t.Fatalf("state %s", s)
+	}
+}
+
+// R0b + R0c + R1
+func TestTaskBranchAndReviewCheckout(t *testing.T) {
+	e := gitProject(t)
+	e.toReview()
+	b := e.worktree("builder-1")
+	if br := e.git(b, "branch", "--show-current"); br != "aw/builder-1/T-1" {
+		t.Fatalf("builder worktree is on %q", br)
+	}
+	if show := e.run("", "task", "show", "T-1"); !strings.Contains(show, "Branch: aw/builder-1/T-1") {
+		t.Fatalf("show:\n%s", show)
+	}
+
+	// R0c
+	if mine := e.run("reviewer", "task", "mine"); !strings.Contains(mine, "T-1") {
+		t.Fatalf("reviewer's mine should list the task under review:\n%s", mine)
+	}
+	if mine := e.run("builder-2", "task", "mine"); strings.Contains(mine, "T-1") {
+		t.Fatalf("builder-2's mine:\n%s", mine)
+	}
+
+	// R1
+	e.fails("builder-2", "review", "review", "checkout", "T-1")
+	out := e.run("reviewer", "review", "checkout", "T-1")
+	r := e.worktree("reviewer")
+	tip := e.git(b, "rev-parse", "HEAD")
+	if got := e.git(r, "rev-parse", "HEAD"); got != tip || !strings.Contains(out, "aw/builder-1/T-1") {
+		t.Fatalf("reviewer HEAD %s, want %s (out %q)", got, tip, out)
+	}
+	if br := e.git(r, "branch", "--show-current"); br != "" {
+		t.Fatalf("review checkout should be detached, on %q", br)
+	}
+	e.run("", "task", "new", "-s", "No branch yet")
+	e.fails("reviewer", "T-2", "review", "checkout", "T-2")
+
+	// The builder's second start (after changes-requested) returns to the same branch.
+	e.run("reviewer", "mail", "reply", "latest", "--kind", "changes-requested", "-m", "1. add a test")
+	if mine := e.run("reviewer", "task", "mine"); strings.Contains(mine, "T-1") {
+		t.Fatalf("reviewer's mine should drop a task that left review:\n%s", mine)
+	}
+	e.git(b, "switch", "-q", "aw/builder-1/base")
+	e.run("builder-1", "task", "start", "T-1")
+	if br := e.git(b, "branch", "--show-current"); br != "aw/builder-1/T-1" {
+		t.Fatalf("second start on %q", br)
+	}
+	if _, err := os.Stat(filepath.Join(b, "feature.go")); err != nil {
+		t.Fatal("second start lost the task's commits")
+	}
+}
+
+// R0b: a git failure means the task doesn't start.
+func TestStartFailsCleanly(t *testing.T) {
+	e := gitProject(t)
+	e.run("", "task", "new", "-s", "Feature")
+	e.run("", "task", "assign", "T-1", "builder-1")
+	e.run("", "up", "--no-watch", "builder-1") // creates the worktree
+	os.WriteFile(filepath.Join(e.worktree("builder-1"), "README.md"), []byte("dirty\n"), 0o644)
+	e.git(e.root, "switch", "-q", "-c", "other")
+	e.commit(e.root, "README.md", "other readme\n", "conflicting")
+	e.git(e.root, "switch", "-q", "main")
+	e.git(e.root, "merge", "-q", "other")
+	e.fails("builder-1", "README.md", "task", "start", "T-1")
+	if s := taskState(t, e, "T-1"); s != "assigned" {
+		t.Fatalf("task started despite the git failure: %s", s)
+	}
+}
+
+// R3 + D19: merge, refusals that change nothing, and a conflict sent back to the builder.
+func TestMerge(t *testing.T) {
+	e := gitProject(t)
+	e.toReview()
+	head0 := e.git(e.root, "rev-parse", "HEAD")
+	e.fails("devops", "approved", "merge", "T-1")
+	if e.git(e.root, "rev-parse", "HEAD") != head0 {
+		t.Fatal("merging a task that isn't approved moved main")
+	}
+	e.run("reviewer", "mail", "reply", "latest", "--kind", "approved", "-m", "LGTM")
+	e.fails("reviewer", "merge", "merge", "T-1")
+
+	head := e.git(e.root, "rev-parse", "HEAD")
+	os.WriteFile(filepath.Join(e.root, "README.md"), []byte("local edit\n"), 0o644)
+	e.fails("devops", "README.md", "merge", "T-1")
+	e.git(e.root, "checkout", "README.md")
+	e.git(e.root, "switch", "-q", "-c", "elsewhere")
+	e.fails("devops", "main", "merge", "T-1")
+	e.git(e.root, "switch", "-q", "main")
+	if e.git(e.root, "rev-parse", "HEAD") != head || taskState(t, e, "T-1") != "approved" {
+		t.Fatal("a refused merge changed something")
+	}
+
+	out := e.run("devops", "merge", "T-1")
+	if !strings.Contains(out, "merged T-1") {
+		t.Fatalf("merge output: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(e.root, "feature.go")); err != nil {
+		t.Fatal("feature.go not on main")
+	}
+	if msg := e.git(e.root, "log", "-1", "--format=%s"); !strings.Contains(msg, "T-1") {
+		t.Fatalf("merge commit message %q", msg)
+	}
+	if s := taskState(t, e, "T-1"); s != "in-qa" {
+		t.Fatalf("after merge: %s", s)
+	}
+	for _, box := range []string{"qa", "orchestrator", "builder-1"} {
+		if m := e.latest(box); !strings.Contains(m, "Kind: merged") || !strings.Contains(m, "Task: T-1") || !strings.Contains(m, "From: devops") {
+			t.Errorf("%s didn't get the merged mail:\n%s", box, m)
+		}
+	}
+}
+
+func TestMergeConflictGoesBackToBuilder(t *testing.T) {
+	e := gitProject(t)
+	e.run("", "task", "new", "-s", "Readme")
+	e.run("orchestrator", "task", "assign", "T-1", "builder-1", "--reviewer", "reviewer")
+	e.run("builder-1", "task", "start", "T-1")
+	e.commit(e.worktree("builder-1"), "README.md", "builder's readme\n", "readme")
+	e.run("builder-1", "mail", "send", "reviewer", "-s", "rr", "--kind", "review-request", "--task", "T-1", "-m", "x")
+	e.run("reviewer", "mail", "reply", "latest", "--kind", "approved", "-m", "ok")
+	e.commit(e.root, "README.md", "main's readme\n", "main moved")
+	head := e.git(e.root, "rev-parse", "HEAD")
+
+	e.fails("devops", "README.md", "merge", "T-1")
+	if e.git(e.root, "rev-parse", "HEAD") != head || e.git(e.root, "status", "--porcelain", "--untracked-files=no") != "" {
+		t.Fatal("main changed after a conflicting merge")
+	}
+	if s := taskState(t, e, "T-1"); s != "changes-requested" {
+		t.Fatalf("state %s", s)
+	}
+	m := e.latest("builder-1")
+	if !strings.Contains(m, "From: devops") || !strings.Contains(m, "Kind: changes-requested") || !strings.Contains(m, "README.md") {
+		t.Fatalf("builder's conflict mail:\n%s", m)
+	}
+}
+
+// R2c
+func TestCheckWrites(t *testing.T) {
+	e := gitProject(t)
+	e.run("", "up", "--no-watch", "qa", "builder-1")
+	if out := e.run("", "check"); !strings.Contains(out, "no violations") {
+		t.Fatalf("clean check: %s", out)
+	}
+	e.commit(e.worktree("qa"), "tests/e2e/login_test.go", "package e2e\n", "e2e")
+	e.commit(e.worktree("builder-1"), "src/anything.go", "package src\n", "fine for builders")
+	if out := e.run("", "check"); !strings.Contains(out, "no violations") {
+		t.Fatalf("allowed writes flagged: %s", out)
+	}
+	e.commit(e.worktree("qa"), "src/fix.go", "package src\n", "qa fixes product code")
+	out, err := e.runIn("", "", "check")
+	if err == nil || !strings.Contains(out, "qa") || !strings.Contains(out, "src/fix.go") || strings.Contains(out, "login_test.go") || strings.Contains(out, "anything.go") {
+		t.Fatalf("check: err=%v\n%s", err, out)
+	}
+}

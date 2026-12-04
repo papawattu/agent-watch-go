@@ -144,7 +144,7 @@ func TestTransitionTable(t *testing.T) {
 		to   string
 	}{
 		"review-request":    {[]string{Assigned, InProgress, ChangesRequested}, InReview},
-		"changes-requested": {[]string{InReview}, ChangesRequested},
+		"changes-requested": {[]string{InReview, Approved}, ChangesRequested}, // D12: merge conflicts
 		"approved":          {[]string{InReview}, Approved},
 		"merged":            {[]string{Approved}, InQA},
 		"qa-passed":         {[]string{InQA}, QAPassed},
@@ -267,16 +267,16 @@ func TestAssignStartBlockClose(t *testing.T) {
 	b := newBoard(t)
 	k := mustNew(t, b, "x")
 
-	_, err := b.Start("builder-1", k.ID)
+	_, err := b.Start("builder-1", k.ID, nil)
 	wantErr(t, err, "new") // can't start before assignment
 
 	got, err := b.Assign("orchestrator", k.ID, "builder-1", "reviewer")
 	if err != nil || got.State != Assigned || got.Owner != "builder-1" || got.Reviewer != "reviewer" {
 		t.Fatalf("assign: %+v %v", got, err)
 	}
-	_, err = b.Start("builder-2", k.ID)
+	_, err = b.Start("builder-2", k.ID, nil)
 	wantErr(t, err, "builder-1", "owner")
-	if got, err = b.Start("builder-1", k.ID); err != nil || got.State != InProgress {
+	if got, err = b.Start("builder-1", k.ID, nil); err != nil || got.State != InProgress {
 		t.Fatalf("start: %+v %v", got, err)
 	}
 
@@ -386,7 +386,7 @@ func TestConcurrentUpdates(t *testing.T) {
 	b := newBoard(t)
 	k := mustNew(t, b, "x")
 	b.Assign("o", k.ID, "builder-1", "")
-	b.Start("builder-1", k.ID)
+	b.Start("builder-1", k.ID, nil)
 	before, _ := b.Get(k.ID)
 
 	var wg sync.WaitGroup
@@ -481,5 +481,113 @@ func TestListOrder(t *testing.T) {
 		return len(all[i].ID) < len(all[j].ID) || (len(all[i].ID) == len(all[j].ID) && all[i].ID < all[j].ID)
 	}) || ids[10] != "T-11" {
 		t.Fatalf("order: %v", ids)
+	}
+}
+
+// caps is a capability table for Allowed tests.
+func caps(have ...string) func(string) bool {
+	return func(c string) bool {
+		for _, h := range have {
+			if h == c {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// R0 + R0a: who may send which kind (D11, D12).
+func TestAllowed(t *testing.T) {
+	inReview := &Task{ID: "T-1", State: InReview, Owner: "builder-1", Reviewer: "reviewer"}
+	noReviewer := &Task{ID: "T-1", State: InReview, Owner: "builder-1"}
+	approved := &Task{ID: "T-1", State: Approved, Owner: "builder-1", Reviewer: "reviewer"}
+	inQA := &Task{ID: "T-1", State: InQA, Owner: "builder-1"}
+	passed := &Task{ID: "T-1", State: QAPassed, Owner: "builder-1"}
+	assigned := &Task{ID: "T-1", State: Assigned, Owner: "builder-1"}
+
+	cases := []struct {
+		name    string
+		t       *Task
+		by      string
+		kind    string
+		can     func(string) bool
+		mention string // "" = allowed
+	}{
+		{"owner asks for review", assigned, "builder-1", "review-request", caps(), ""},
+		{"someone else asks for review", assigned, "builder-2", "review-request", caps(), "owner"},
+		{"the reviewer approves", inReview, "reviewer", "approved", caps("review"), ""},
+		{"the reviewer requests changes", inReview, "reviewer", "changes-requested", caps("review"), ""},
+		{"builder approves own work (cycle 7 bypass)", inReview, "builder-1", "approved", caps(), "review capability"},
+		{"no reviewer set and no capability", noReviewer, "builder-2", "approved", caps(), "review capability"},
+		{"no reviewer set, changes without capability", noReviewer, "architect", "changes-requested", caps(), "review capability"},
+		{"another reviewer when one is set", inReview, "reviewer-2", "approved", caps("review"), "reviewer"},
+		{"any reviewer when none is set", noReviewer, "reviewer-2", "approved", caps("review"), ""},
+		{"devops merges", approved, "devops", "merged", caps("merge"), ""},
+		{"reviewer can't merge", approved, "reviewer", "merged", caps("review"), "merge capability"},
+		{"merge conflict sends it back", approved, "devops", "changes-requested", caps("merge"), ""},
+		{"reviewer can't reopen an approved task", approved, "reviewer", "changes-requested", caps("review"), "merge"},
+		{"qa passes", inQA, "qa", "qa-passed", caps("qa"), ""},
+		{"qa fails", inQA, "qa", "qa-failed", caps("qa"), ""},
+		{"builder can't pass qa", inQA, "builder-1", "qa-passed", caps(), "qa capability"},
+		{"product-owner accepts", passed, "product-owner", "accepted", caps("accept"), ""},
+		{"product-owner rejects", passed, "product-owner", "rejected", caps("accept"), ""},
+		{"orchestrator can't accept", passed, "orchestrator", "accepted", caps("task.manage"), "accept capability"},
+		{"anyone can block", inReview, "architect", "blocked", caps(), ""},
+		{"anyone can ask a question", passed, "architect", "question", caps(), ""},
+		{"no kind", passed, "architect", "", caps(), ""},
+		{"the human does anything", inReview, Human, "approved", caps(), ""},
+		{"the human accepts", passed, Human, "accepted", caps(), ""},
+	}
+	for _, c := range cases {
+		err := Allowed(c.t, c.by, c.kind, c.can)
+		switch {
+		case c.mention == "" && err != nil:
+			t.Errorf("%s: want allowed, got %v", c.name, err)
+		case c.mention != "" && (err == nil || !strings.Contains(err.Error(), c.mention) || !strings.Contains(err.Error(), c.by)):
+			t.Errorf("%s: want refusal naming %q and %q, got %v", c.name, c.by, c.mention, err)
+		}
+	}
+}
+
+// Board.Can turns permissions on for mail and commands alike.
+func TestBoardEnforcesPermissions(t *testing.T) {
+	b := newBoard(t)
+	b.Can = func(agent, c string) bool { return agent == "reviewer" && c == "review" }
+	k := mustNew(t, b, "x")
+	b.Assign("orchestrator", k.ID, "builder-1", "reviewer")
+	mail(t, b, "builder-1", k.ID, "review-request")
+	delivered := false
+	err := b.OnMail("builder-1", k.ID, "approved", "", func() error { delivered = true; return nil })
+	wantErr(t, err, "builder-1", "review")
+	if delivered || state(t, b, k.ID) != InReview {
+		t.Fatal("a refused kind was delivered or moved the task")
+	}
+	mail(t, b, "reviewer", k.ID, "approved")
+}
+
+// R0b: Start runs its hook under the lock; a failing hook means the task doesn't start.
+func TestStartHook(t *testing.T) {
+	b := newBoard(t)
+	k := mustNew(t, b, "x")
+	b.Assign("orchestrator", k.ID, "builder-1", "")
+	_, err := b.Start("builder-1", k.ID, func(t *Task) error { return errors.New("git: worktree is dirty") })
+	wantErr(t, err, "worktree is dirty")
+	if got, _ := b.Get(k.ID); got.State != Assigned || got.Branch != "" {
+		t.Fatalf("failed hook still started the task: %+v", got)
+	}
+	var seen string
+	got, err := b.Start("builder-1", k.ID, func(t *Task) error {
+		seen = t.State
+		t.Branch = "aw/builder-1/" + t.ID
+		return nil
+	})
+	if err != nil || got.State != InProgress || got.Branch != "aw/builder-1/T-1" {
+		t.Fatalf("start: %+v %v", got, err)
+	}
+	if seen != Assigned {
+		t.Fatalf("hook should run before the state changes, saw %s", seen)
+	}
+	if again, _ := b.Get(k.ID); again.Branch != "aw/builder-1/T-1" {
+		t.Fatal("branch not saved")
 	}
 }

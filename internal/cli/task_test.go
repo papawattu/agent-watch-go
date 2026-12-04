@@ -30,7 +30,7 @@ func countFiles(dir string) int {
 
 // K2: task commands are limited by capability; the human may do everything.
 func TestTaskCapabilities(t *testing.T) {
-	e := initialised(t)
+	e := gitProject(t) // task start creates the branch (D14)
 	e.fails("builder-1", "task.manage", "task", "new", "-s", "sneaky")
 	e.fails("qa", "task.manage", "task", "new", "-s", "sneaky")
 	if out := e.run("orchestrator", "task", "new", "-s", "Login form", "-m", "Accept: logs in"); !strings.Contains(out, "T-1") {
@@ -195,7 +195,7 @@ func TestBugFlowCLI(t *testing.T) {
 
 // D4 through the CLI: an agent blocks by mail, the orchestrator unblocks.
 func TestBlockCLI(t *testing.T) {
-	e := initialised(t)
+	e := gitProject(t) // task start creates the branch (D14)
 	e.run("", "task", "new", "-s", "Login")
 	e.run("", "task", "assign", "T-1", "builder-1")
 	e.run("builder-1", "task", "start", "T-1")

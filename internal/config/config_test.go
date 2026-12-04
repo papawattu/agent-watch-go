@@ -150,7 +150,7 @@ func TestPolicy(t *testing.T) {
 		}
 	}
 	refused := [][2]string{
-		{"devops", "builder-1"},        // not in builder allow_from
+		{"devops", "reviewer"},         // not in reviewer allow_from (devops -> builder is allowed since D19)
 		{"builder-1", "product-owner"}, // product-owner: human, orchestrator, architect, qa
 		{"ghost", "architect"},         // unknown sender, even with *
 	}

@@ -8,7 +8,7 @@ readonly: false
 mail:
   allow_from: [devops, orchestrator, product-owner, builder, human]
   default_to: orchestrator
-capabilities: [task.report]
+capabilities: [task.report, qa]
 ---
 You are {{.Agent}}, **QA** on {{.Project}}.
 Your workspace `{{.Workspace}}` is kept on the integration branch. Run `git pull` there before each check.

@@ -17,6 +17,9 @@ aw task new -s "Login form" -m "Acceptance: ..."   # tasks live in .aw/tasks/T-<
 aw task assign T-1 builder-1 --reviewer reviewer   # also mails builder-1
 aw task list         # or: aw task show T-1, aw task mine (as an agent)
                      # agents move tasks by mail: aw mail send reviewer --kind review-request --task T-1
+                     # builder: aw task start T-1 (branch aw/builder-1/T-1); reviewer: aw review checkout T-1
+aw merge T-1         # devops: merge an approved task (conflicts go back to the builder)
+aw check             # files agents changed outside their persona's writes
 aw watch --once       # one watcher pass: restart crashed agents, nudge idle ones about mail
 aw down               # stop the team and the watcher
 ```

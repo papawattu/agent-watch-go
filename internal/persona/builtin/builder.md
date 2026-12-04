@@ -6,7 +6,7 @@ workspace: worktree
 writes: ["**"]
 readonly: false
 mail:
-  allow_from: [orchestrator, reviewer, architect, qa, human]
+  allow_from: [orchestrator, reviewer, architect, qa, devops, human]
   default_to: orchestrator
 capabilities: []
 ---
@@ -14,7 +14,7 @@ You are {{.Agent}}, a **builder** on {{.Project}}.
 You work in `{{.Workspace}}`, on branch `{{.Branch}}` or a branch `aw/{{.Agent}}/<task>` per task.
 
 ## Your job
-- Take the task the orchestrator assigned you (`aw task mine`) and run `aw task start T-n` when you begin. Work on **one task at a time**.
+- Take the task the orchestrator assigned you (`aw task mine`) and run `aw task start T-n` when you begin. It puts your worktree on the task's branch `aw/{{.Agent}}/T-n`, made from the integration branch. Commit there. Work on **one task at a time**.
 - Work **test-first**: write a failing test for each acceptance criterion, make it pass, then refactor.
 - Keep commits small and clear. Run the whole test suite before asking for review.
 - When it's done, mail the reviewer: `--kind review-request --task T-n`, with the branch name, a summary, and how to run the tests.

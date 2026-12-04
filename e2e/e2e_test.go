@@ -315,3 +315,26 @@ func TestE2ETaskMovesByMail(t *testing.T) {
 		t.Fatalf("reviewer unread went from %d to %d after a refused send", before, n)
 	}
 }
+
+// X8: start → branch → commit → review checkout → approve → merge, every agent step typed into its pane.
+func TestE2EBranchReviewMerge(t *testing.T) {
+	e2e(t)
+	p := newProject(t, "builder", "reviewer", "devops")
+	p.gitRepo()
+	p.must("up", "--no-watch")
+	p.must("task", "new", "-s", "Feature")
+	p.must("task", "assign", "T-1", "builder", "--reviewer", "reviewer")
+
+	p.inPane("builder", "aw task start T-1 && git branch --show-current | sed 's/^/ON-/'", "ON-aw/builder/T-1")
+	p.inPane("builder", "echo 'package f' > feature.go && git add -A && git commit -qm 'feature for T-1' && aw mail send reviewer -s rr --kind review-request --task T-1 -m x && echo RR-$((40+2))", "RR-42")
+	p.inPane("reviewer", "aw review checkout T-1 && git log -1 --format=%s | sed 's/^/SEES-/'", "SEES-feature for T-1")
+	p.inPane("reviewer", "aw mail reply latest --kind approved -m LGTM && echo AP-$((40+2))", "AP-42")
+	p.inPane("devops", "aw merge T-1 && echo MERGED-$((40+2))", "MERGED-42")
+
+	if show := p.must("task", "show", "T-1"); !strings.Contains(show, "State: in-qa") {
+		t.Fatalf("after merge:\n%s", show)
+	}
+	if _, err := os.Stat(filepath.Join(p.dir, "feature.go")); err != nil {
+		t.Fatal("feature.go is not on main")
+	}
+}

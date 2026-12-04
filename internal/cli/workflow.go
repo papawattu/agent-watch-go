@@ -1,0 +1,184 @@
+package cli
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"agent-watch/internal/mail"
+	"agent-watch/internal/task"
+	"agent-watch/internal/workspace"
+)
+
+// holders lists the agents whose persona has capability, sorted by name.
+func (p *project) holders(capability string) []string {
+	var out []string
+	for _, a := range p.Config.Agents {
+		if a.Persona.Has(capability) {
+			out = append(out, a.Name)
+		}
+	}
+	return out
+}
+
+// worktree returns an agent's worktree (creating it if needed), or "" if its persona has none.
+func (p *project) worktree(name string) (string, error) {
+	a, ok := p.Config.Agent(name)
+	if !ok || a.Persona.Workspace != "worktree" {
+		return "", nil
+	}
+	return p.Manager.Workspace(a)
+}
+
+// branchHook creates or switches to the task's branch in its owner's worktree (D14).
+// It runs under the task lock, so a git failure means the task doesn't start.
+func (p *project) branchHook(t *task.Task) error {
+	dir, err := p.worktree(t.Owner)
+	if err != nil || dir == "" {
+		return err
+	}
+	branch := "aw/" + t.Owner + "/" + t.ID
+	if err := workspace.Switch(dir, branch, p.Config.Settings.IntegrationBranch); err != nil {
+		return err
+	}
+	t.Branch = branch
+	return nil
+}
+
+func reviewCmd(d Deps) *cobra.Command {
+	c := &cobra.Command{Use: "review", Short: "Reviewer tools"}
+	c.AddCommand(&cobra.Command{
+		Use:   "checkout <id>",
+		Short: "Check out a task's branch (detached) in your worktree (review)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			p, me, err := d.caller()
+			if err != nil {
+				return err
+			}
+			if err := require(p, me, "review"); err != nil {
+				return err
+			}
+			dir, err := p.worktree(me)
+			if err != nil {
+				return err
+			}
+			if dir == "" {
+				return fmt.Errorf("%s has no worktree to check the branch out in", me)
+			}
+			t, err := p.Tasks.Get(args[0])
+			if err != nil {
+				return err
+			}
+			if t.Branch == "" {
+				return fmt.Errorf("%s has no branch yet (its owner hasn't run aw task start)", t.ID)
+			}
+			if err := workspace.Detach(dir, t.Branch); err != nil {
+				return err
+			}
+			head, _ := workspace.Head(dir, "HEAD")
+			fmt.Fprintf(cmd.OutOrStdout(), "checked out %s (%.10s, detached) in %s\nDiff against %s: git diff %s...HEAD\n",
+				t.Branch, head, dir, p.Config.Settings.IntegrationBranch, p.Config.Settings.IntegrationBranch)
+			return nil
+		},
+	})
+	return c
+}
+
+func mergeCmd(d Deps) *cobra.Command {
+	return &cobra.Command{
+		Use:   "merge <id>",
+		Short: "Merge an approved task's branch into the integration branch (merge)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			p, me, err := d.caller()
+			if err != nil {
+				return err
+			}
+			if err := require(p, me, "merge"); err != nil {
+				return err
+			}
+			t, err := p.Tasks.Get(args[0])
+			if err != nil {
+				return err
+			}
+			if t.State != task.Approved {
+				return fmt.Errorf("%s is %s: only approved tasks can be merged", t.ID, t.State)
+			}
+			if t.Branch == "" {
+				return fmt.Errorf("%s has no branch to merge", t.ID)
+			}
+			integ := p.Config.Settings.IntegrationBranch
+			if br, err := workspace.Branch(p.Root); err != nil {
+				return err
+			} else if br != integ {
+				return fmt.Errorf("the main checkout is on %q, not the integration branch %q: switch it first", br, integ)
+			}
+			if err := workspace.Clean(p.Root); err != nil {
+				return err
+			}
+			conflicts, err := workspace.Merge(p.Root, t.Branch, fmt.Sprintf("Merge %s: %s (%s)", t.ID, t.Title, t.Branch))
+			if err != nil {
+				return err
+			}
+			if len(conflicts) > 0 {
+				_, err := p.Store.Send(&mail.Message{From: me, To: []string{t.Owner}, Kind: "changes-requested", Task: t.ID,
+					Subject: fmt.Sprintf("%s: merge conflict with %s", t.ID, integ),
+					Body: fmt.Sprintf("Merging %s into %s conflicts in:\n  %s\nRebase or merge %s into your branch, resolve the conflicts, and ask for review again.\n",
+						t.Branch, integ, strings.Join(conflicts, "\n  "), integ)})
+				if err != nil {
+					return fmt.Errorf("merge conflict in %s, and telling %s failed: %w", strings.Join(conflicts, ", "), t.Owner, err)
+				}
+				return fmt.Errorf("not merged: conflict in %s. Sent back to %s as changes-requested", strings.Join(conflicts, ", "), t.Owner)
+			}
+			head, _ := workspace.Head(p.Root, "HEAD")
+			to := append(p.holders("task.manage"), p.holders("qa")...)
+			if len(to) == 0 {
+				to = []string{mail.Human}
+			}
+			var cc []string
+			if t.Owner != "" {
+				cc = []string{t.Owner}
+			}
+			if _, err := p.Store.Send(&mail.Message{From: me, To: to, Cc: cc, Kind: "merged", Task: t.ID,
+				Subject: fmt.Sprintf("%s merged into %s", t.ID, integ),
+				Body:    fmt.Sprintf("%s (%s) is merged into %s as %.10s. Ready for QA.\n", t.ID, t.Branch, integ, head)}); err != nil {
+				return fmt.Errorf("merged %s into %s, but the merged mail failed: %w", t.ID, integ, err)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "merged %s into %s (%.10s); told %s\n", t.ID, integ, head, strings.Join(append(to, cc...), ", "))
+			return nil
+		},
+	}
+}
+
+func checkCmd(d Deps) *cobra.Command {
+	return &cobra.Command{
+		Use:   "check",
+		Short: "List files worktree agents changed outside their persona's writes globs",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			p, err := d.load()
+			if err != nil {
+				return err
+			}
+			v, err := p.Manager.WriteViolations()
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if len(v) == 0 {
+				fmt.Fprintln(out, "no violations")
+				return nil
+			}
+			n := 0
+			for _, a := range p.Config.Agents {
+				for _, f := range v[a.Name] {
+					fmt.Fprintf(out, "%s\t%s\n", a.Name, f)
+					n++
+				}
+			}
+			return fmt.Errorf("%d file(s) changed outside their writes globs", n)
+		},
+	}
+}

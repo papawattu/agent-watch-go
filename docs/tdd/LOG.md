@@ -536,16 +536,106 @@ Totals: 118 tests pass (`-race`), E2E stable over 3 runs, no tmux servers leaked
 - No alert when a task hasn't moved for N minutes (PLAN §11). That belongs to the watcher.
 - Tasks have no `branch` yet. Cycle 8 needs one for `aw review checkout`.
 
-## Cycle 8: worktree workflow (review checkout, merge, writes-glob check)
-*Refined after cycle 7:*
-- R0 **Kind permissions**: `approved`/`changes-requested` only from the task's reviewer (or a reviewer-persona agent if none is set); `merged` only with the `merge` capability; `qa-passed`/`qa-failed` only from qa; `accepted`/`rejected` only from the product-owner. The human may send any kind. Table test over (persona × kind), plus the bypass case from the cycle 7 retro (a builder sending `approved` to devops is refused). Mutation target: each row.
-- R0b `aw task start` records `branch: aw/<agent>/T-n` and creates that branch in the owner's worktree. Observe it inside the worktree (rule 10).
-- R0c `aw task mine` for a reviewer also lists tasks in `in-review` where they are the reviewer (backlog from cycle 7).
-- Fixture notes (rule 23): every test that spawns builder, reviewer or qa needs `gitRepo()`; agent names come from `[team]` expansion (`n = 1` → `builder`).
-- R1 `aw review checkout T-n` switches the reviewer worktree to the builder's branch. Observed inside the worktree (`git branch --show-current`).
-- R2 A writes-glob violation (qa changes `src/`) is detected from `git diff --name-only` and reported.
-- R3 A merge conflict → the merge is not forced, and the builder gets `changes-requested`.
+## Cycle 8: worktree workflow (kind permissions, task branches, review checkout, merge, writes check)
+
+### Decisions made while planning (before any tests)
+- **D11 Kind permissions use capabilities, not persona names**, so a custom persona can take a role. New capabilities: `review` (reviewer), `qa` (qa), `accept` (product-owner); `merge` (devops) already exists. Rules: `review-request` only from the task's owner; `approved`/`changes-requested` need `review`, and if the task has a reviewer, only that reviewer; `merged` needs `merge`; `qa-passed`/`qa-failed` need `qa`; `accepted`/`rejected` need `accept`. `blocked` and kinds that don't move tasks: anyone. The human: everything. *Migration:* projects initialised before this have persona copies without the new capabilities. The refusal names the missing capability, so the fix is obvious.
+- **D12 A merge conflict sends the task back.** `changes-requested` is also allowed from `approved`, but only by a `merge` holder (that's what `aw merge` sends on a conflict).
+- **D13 Review checkouts are detached.** A branch can be checked out in only one worktree, and the builder's worktree has it. `aw review checkout T-n` runs `git switch --detach <branch>` in the reviewer's worktree.
+- **D14 `aw task start` creates the branch inside the task lock.** It records `branch: aw/<owner>/T-n` and creates it in the owner's worktree from the integration branch. If git fails, the task doesn't start. A second start, after changes are requested, switches back to the existing branch. Owners without a worktree get no branch.
+- **D15 What the writes check counts.** It checks only worktree agents, because agents in the main checkout share one tree and changes there can't be attributed. Uncommitted and untracked files always count. Committed changes since the integration branch count only while HEAD is the agent's *own* branch (`aw/<agent>/...`); otherwise a reviewer sitting on a builder's commits would be flagged for them.
+- **D16 `aw merge T-n`** (needs `merge`) requires:
+  - the task to be `approved` and to have a branch;
+  - the main checkout to be on the integration branch and clean.
+
+  It then runs `git merge --no-ff`.
+  - **Conflict:** `git merge --abort`. Main ends up exactly as before. The task goes to `changes-requested`, and the owner is mailed the list of conflicting files.
+  - **Success:** the task moves to `in-qa`, and a `merged` mail goes to the task.manage holders and the qa holders, cc'd to the owner.
+- *D16 refined while checking fixtures (rule 23):* `aw init` leaves `.aw/aw.toml` and `personas/` untracked until the user commits them. So "clean" means **no changes to tracked files**; untracked files don't block a merge (git itself refuses if a merge would overwrite one).
+- **D19 Builders accept mail from devops.** The devops prompt already says to send `changes-requested` back to the builder on a conflict, but the builder's `allow_from` didn't include devops, so that send would have been refused. Found while planning R3.
+- **D17 Tests isolate git config (rule 18).** `testenv` points `GIT_CONFIG_GLOBAL` at a temp file with a test identity and sets `GIT_CONFIG_NOSYSTEM=1`. Our own git commands (merge) then need no `-c user.*` in tests, and in real use they run as the user.
+- **D18 The watcher reports each violating file once** to the orchestrator. When a violation goes away it is forgotten, so it is reported again if it comes back (rule 21).
+
+### Plan
+- R0 Table test over (sender × kind) for `task.Allowed`, including owner/reviewer matching and the human. CLI: the cycle 7 bypass (a builder sends `approved` to devops) is refused naming `review`, and nothing is delivered.
+- R0a D12: `changes-requested` from `approved` works for a `merge` holder and is refused for a reviewer.
+- R0b D14: `Board.Start` records the branch and runs the hook under the lock; a failing hook leaves the task `assigned`. Integration (real git): after `aw task start T-1`, `git branch --show-current` *in the builder's worktree* is `aw/builder-1/T-1`. Second start after changes-requested → same branch, and commits made on it are kept.
+- R0c `aw task mine` for the reviewer lists `in-review` tasks where they are the reviewer, and not others.
+- R1 `aw review checkout T-1`: reviewer worktree HEAD = the builder's branch tip, detached. Refused: no `review` capability; task without a branch (names the task); dirty reviewer worktree (git's message, HEAD unchanged).
+- R2a `workspace.Match`: table test covering `**`, `**/` in the middle, `*` not crossing `/`, `Dockerfile*`, `**/*.lock`, exact names, and hostile paths (`../x`, absolute paths never match).
+- R2b `Changed` (D15): qa commits `src/x.go` on its own branch → reported; qa adds `tests/e2e/a_test.go` → not reported; reviewer has an untracked file → reported; reviewer detached on the builder's commits → nothing; builder (`**`) → nothing.
+- R2c `aw check` prints violations per agent and exits non-zero if there are any. The watcher mails the orchestrator once per violating file; after the file is fixed and then reappears, it mails again (D18).
+- R3 `aw merge` (D16): a clean merge puts the commit on main, moves the task to `in-qa`, and sends the mails. A conflict leaves main unchanged (same HEAD, no `MERGE_HEAD`, clean status), moves the task to `changes-requested`, and mails the owner the file list. Refused without changing anything: not approved, dirty main, main on another branch, no `merge` capability.
+- X8 (E2E, rule 10) The full loop in real tmux, with every agent step typed into its pane:
+  1. builder: `aw task start`, then `git branch --show-current` shows the task branch; commit; send review-request.
+  2. reviewer: `aw review checkout`, then `git log -1` shows the builder's commit; reply approved.
+  3. devops: `aw merge T-1`.
+  4. Then T-1 is `in-qa` and the file is on main.
+- Fixture notes (rule 23): worktree personas need `gitRepo()`; the git identity comes from D17; `[team] x = 1` names the agent `x`; devops's workspace is the main checkout.
+- Mutation targets: each row of `Allowed`; the reviewer-identity check; D12's merge-only path; the start hook ordering; detached vs attached checkout; the "own branch" condition in `Changed`; `*` vs `**` in `Match`; merge abort on conflict; the clean/branch preconditions; the watcher's forget-on-fix.
+
+### Red
+Stubs first: `task.Allowed`/`Board.Can`/`Start(…, hook)`/`Task.Branch`, a `workspace` package with every function returning zero values, the watcher's `Violations`/`ReportTo` fields, and `aw review checkout`/`merge`/`check` returning "todo". `testenv` now isolates git as well (D17); I treated that as test infrastructure and wrote it before red. `go build` and `go vet` clean. **19 tests failed, all on assertions, no panics.**
+
+### Green
+- `task.Allowed` is one switch over kinds. `Board.apply` calls it only for kinds that move the task, after `Next`, so a wrong-state refusal comes first and says why.
+- `workspace`: segment-wise glob matching (no `filepath.Match`, so brackets are literal and `**` works). The git operations shell out to real git, tested in temp repos.
+- `aw merge` reuses the cycle 7 mail path: the `merged` or `changes-requested` mail *is* the transition. So the permission, state check and delivery stay in one place, and the merge needs no second lock.
+- **Failures while getting to green:**
+  1. Two cycle 7 tests (`TestTaskCapabilities`, `TestBlockCLI`) run `aw task start` in a project without git. D14 correctly makes that fail now. My rule 23 fixture notes covered *new* tests only; I didn't grep the existing tests for `task start`.
+  2. `TestPolicy` asserted devops→builder is refused, which D19 deliberately changes. Same root cause as 1.
+  3. A test-order bug in `TestBuilderCannotApproveOwnWork`: the owner check ran on a task already in review, so the state check answered first.
+- Rule 24 diff reread: the only addition outside the plan is the "no worktree" refusal in `aw review checkout`, for the human or a main-checkout agent. It's an error path that can't be avoided; noted here.
+
+### Refactor and mutation check
+- The watcher's writes check iterated a map, so the order of its mails could change between runs. It now sorts agent names (rule 20).
+- Persona prompts now describe `aw merge`, `aw check`, task branches, detached review checkouts and the kind permissions.
+- Mutation (rule 16):
+
+| # | mutant | result |
+|---|---|---|
+| N1 | review-request from anyone | caught (TestAllowed, TestBuilderCannotApproveOwnWork) |
+| N2 | approved without `review` | **not caught at first.** Every test task had a reviewer set, so the identity check refused instead, and its message also contains "review". Fixed: assertions now say "review capability", and tasks without a reviewer are covered. |
+| N3–N8 | reviewer identity, D12 merge-only path, merge, qa, accept, human exemption | caught (TestAllowed) |
+| N9 | permissions not wired into the board | caught |
+| N10 | start-hook failure ignored | caught (TestStartHook, TestStartFailsCleanly) |
+| N11 | review checkout attached instead of detached | caught (incl. E2E) |
+| N12 | "own branch" condition | **found a design hole.** Committing on a branch you named yourself (`git switch -c scratch`) hid the commits from the writes check. D15 refined (planned, red, then green): commits count on any named branch except another agent's `aw/` branch. Each part of the condition is now caught (N12a–c). |
+| N13 | whole-segment `*` matches like `**` | **not caught at first** (no `src/*` vs `src/a/b.go` case). Added; caught. N13a (letting `*` cross `/` inside a segment) is equivalent, because segments never contain `/`. |
+| N14 | no `merge --abort` on conflict | caught |
+| N15, N16 | clean / branch preconditions | caught |
+| N17 | "approved" precondition removed | **not caught at first, and a real danger.** `aw merge` on an in-review task merged into main and only then failed, when the `merged` mail was refused. The test passed because that late error also mentions "approved". The test now checks that main didn't move. |
+| N18 | fixed violations never forgotten | caught |
+| N19 | writes globs inverted | caught |
+| N20 | reviewer's `mine` lists tasks in any state | **not caught at first.** Added "drops the task once it leaves review". |
+
+Totals: 137 tests pass (`-race`); E2E stable over 3 runs (now including X8, the full branch → review → merge loop in real tmux); no tmux servers leaked. New code at 75–100% coverage per function: the rest is git error branches. `WriteViolations` shows 0% in its own package because it's exercised from the CLI tests, and N19 is caught there.
+
+### Retro
+**Went well**
+- **Planning caught three real problems before any code:** the devops→builder mail that would have been refused (D19), the "clean main" check that would have blocked every merge in a fresh project (D16 refinement), and the self-approval bypass carried over from cycle 7 (R0).
+- **Isolating git config (D17)** let real-git tests run in parallel with no identity flags, and keeps the tests from depending on the user's `~/.gitconfig`.
+- **Reusing the mail transition for merges** kept every task state change on one path. The mutation table shows that path is well covered.
+
+**Went badly**
+- **Weak error assertions came back.** N2 and N17 both survived because a *different* refusal happened to contain the asserted word. Rule 5 says "assert on what went wrong", but a short word like "review" or "approved" matches too many messages.
+- **N17 was the dangerous kind of gap:** a test that passes while the code does the harmful thing (a merge into main), because the error arrives *after* the side effect.
+- **Fixture changes reach old tests.** Rule 23 was applied to new tests only. D14 and D19 changed what three existing tests relied on.
+- **Mutation found a design hole (N12), not just a missing test.** I had reasoned about the reviewer's detached checkout and forgotten an agent making its own branch.
+
+### Changes for the next cycles
+25. **Refusal tests also check "nothing happened".** Every test that expects a command to refuse also checks the side effect it guards (main's HEAD, the inbox, the task state). The error text alone can come from a later failure.
+26. **Assert the distinguishing phrase**, not a single word that several refusals share ("review capability", not "review").
+27. **Rule 23 covers existing tests too:** when a decision changes what a command needs (git, a capability, an allow_from), grep the existing tests for that command during planning and list the ones that change.
+
+### Known limitations (backlog)
+- qa's worktree isn't fast-forwarded to the integration branch after a merge (PLAN §5.4); qa has to pull it.
+- Builds/tests after a merge are devops's job, by hand. `aw merge` doesn't run CI.
+- `scripts/demo.sh` (the whole §5.7 workflow with scripted shell personas) isn't written yet. X8 covers the review/merge half.
+- Persona copies made by `aw init` before this cycle lack the `review`/`qa`/`accept` capabilities. The refusal names the missing capability, but there is no `aw personas upgrade`.
+- Carried over: heuristic idle detection, a watcher alert for tasks that stop moving, an opt-in real-`claude` E2E test.
 
 ## Cycle 9+: TUI (k9s style)
+*Refined after cycle 8:* the TUI only reads and drives what exists (agents, tasks, mail, writes violations). Rules 25–27 apply to its actions: `ctrl-d` kill and `r` restart are refusal-capable, so their tests check that nothing happened when they are cancelled.
 - Golden snapshots (`teatest`) for each view. View-stack, crumb and filter/sort behaviour through key events. All data comes from fakes.
 - A rule-10 check for the TUI: attach (`s`) suspends and resumes correctly when run inside a real tmux, using a tmux-in-tmux integration test.

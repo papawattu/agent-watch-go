@@ -15,12 +15,14 @@ import (
 
 func (p *project) watcher(d Deps) *watch.Watcher {
 	return &watch.Watcher{
-		Manager:   p.Manager,
-		Tmux:      p.Tmux,
-		Store:     p.Store,
-		StateFile: filepath.Join(p.Home, "state", "watcher.json"),
-		Now:       d.Now,
-		Nudge:     p.Config.Settings.Nudge,
+		Manager:    p.Manager,
+		Tmux:       p.Tmux,
+		Store:      p.Store,
+		StateFile:  filepath.Join(p.Home, "state", "watcher.json"),
+		Now:        d.Now,
+		Nudge:      p.Config.Settings.Nudge,
+		Violations: p.Manager.WriteViolations,
+		ReportTo:   p.holders("task.manage"),
 	}
 }
 

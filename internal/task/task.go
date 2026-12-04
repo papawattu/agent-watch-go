@@ -63,6 +63,7 @@ type Task struct {
 	Owner       string    `yaml:"owner,omitempty"`
 	Reviewer    string    `yaml:"reviewer,omitempty"`
 	Spec        string    `yaml:"spec,omitempty"`
+	Branch      string    `yaml:"branch,omitempty"` // set by Start for owners with a worktree
 	Parent      string    `yaml:"parent,omitempty"` // bugs: the task that failed QA
 	Bugs        []string  `yaml:"bugs,omitempty"`
 	BlockedFrom string    `yaml:"blocked_from,omitempty"`
@@ -121,7 +122,7 @@ type move struct {
 // moves is the transition table: which kinds move a task, from where, to where.
 var moves = map[string]move{
 	"review-request":    {[]string{Assigned, InProgress, ChangesRequested}, InReview},
-	"changes-requested": {[]string{InReview}, ChangesRequested},
+	"changes-requested": {[]string{InReview, Approved}, ChangesRequested}, // from approved: merge conflict (D12)
 	"approved":          {[]string{InReview}, Approved},
 	"merged":            {[]string{Approved}, InQA},
 	"qa-passed":         {[]string{InQA}, QAPassed},
@@ -153,6 +154,45 @@ func Next(state, kind string) (to string, moved bool, err error) {
 type Board struct {
 	Dir string
 	Now func() time.Time
+	// Can, if set, reports whether agent has a capability; it turns on kind permissions (Allowed).
+	Can func(agent, capability string) bool
+}
+
+// Allowed says whether by may send a message of kind about t (D11, D12).
+// can reports whether by has a capability. The human may send anything.
+func Allowed(t *Task, by, kind string, can func(capability string) bool) error {
+	if by == Human {
+		return nil
+	}
+	need := func(capability string) error {
+		if can(capability) {
+			return nil
+		}
+		return fmt.Errorf("%s can't send %s: it needs the %s capability", by, kind, capability)
+	}
+	switch kind {
+	case "review-request":
+		if by != t.Owner {
+			return fmt.Errorf("%s can't send review-request for %s: only its owner (%s) can", by, t.ID, t.Owner)
+		}
+	case "approved", "changes-requested":
+		if kind == "changes-requested" && t.State == Approved {
+			return need("merge") // a merge conflict sends it back (D12)
+		}
+		if err := need("review"); err != nil {
+			return err
+		}
+		if t.Reviewer != "" && by != t.Reviewer {
+			return fmt.Errorf("%s can't send %s for %s: its reviewer is %s", by, kind, t.ID, t.Reviewer)
+		}
+	case "merged":
+		return need("merge")
+	case "qa-passed", "qa-failed":
+		return need("qa")
+	case "accepted", "rejected":
+		return need("accept")
+	}
+	return nil
 }
 
 func (b *Board) now() time.Time {
@@ -451,14 +491,20 @@ func (b *Board) Assign(by, id, owner, reviewer string) (*Task, error) {
 	}, nil)
 }
 
-// Start moves the owner's task to in-progress.
-func (b *Board) Start(by, id string) (*Task, error) {
+// Start moves the owner's task to in-progress. hook, if set, runs under the lock before
+// saving (it may set t.Branch); if it fails, the task doesn't start.
+func (b *Board) Start(by, id string, hook func(*Task) error) (*Task, error) {
 	return b.update(id, func(t *Task) error {
 		if t.State != Assigned && t.State != ChangesRequested {
 			return fmt.Errorf("can't start a task that is %s (only from %s, %s)", t.State, Assigned, ChangesRequested)
 		}
 		if by != t.Owner && by != Human {
 			return fmt.Errorf("only the owner (%s) can start it", t.Owner)
+		}
+		if hook != nil {
+			if err := hook(t); err != nil {
+				return err
+			}
 		}
 		b.record(t, by, InProgress, "start")
 		return nil
@@ -469,6 +515,11 @@ func (b *Board) apply(t *Task, by, kind, note string) error {
 	to, moved, err := Next(t.State, kind)
 	if err != nil || !moved {
 		return err
+	}
+	if b.Can != nil {
+		if err := Allowed(t, by, kind, func(c string) bool { return b.Can(by, c) }); err != nil {
+			return err
+		}
 	}
 	from := t.State
 	if note == "" {

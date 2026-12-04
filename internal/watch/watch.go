@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -34,6 +35,10 @@ type Watcher struct {
 	Backoff   []time.Duration // restart delays for the 1st, 2nd, ... crash in Window; one more crash = failed
 	Window    time.Duration   // crashes older than this are forgotten
 	Nudge     string          // off | idle | always
+	// Violations, if set, returns each agent's files outside its writes globs (D15).
+	// New ones are mailed to ReportTo (or the human), each file once (D18).
+	Violations func() (map[string][]string, error)
+	ReportTo   []string
 }
 
 var (
@@ -43,15 +48,17 @@ var (
 
 // Report says what one Tick did.
 type Report struct {
-	Scheduled []string       // crashed, restart scheduled
-	Restarted []string       // restarted this pass
-	Failed    []string       // crashed too often, given up (reported once)
-	Orphans   []string       // aw-* sessions not in the config
-	Nudged    map[string]int // agent -> number of messages in its nudge
+	Scheduled  []string            // crashed, restart scheduled
+	Restarted  []string            // restarted this pass
+	Failed     []string            // crashed too often, given up (reported once)
+	Orphans    []string            // aw-* sessions not in the config
+	Nudged     map[string]int      // agent -> number of messages in its nudge
+	Violations map[string][]string // agent -> files newly reported outside its writes globs
 }
 
 type agentState struct {
 	Crashes   []time.Time `json:"crashes,omitempty"`
+	Reported  []string    `json:"reported_writes,omitempty"` // writes violations already mailed (D18)
 	RestartAt time.Time   `json:"restart_at,omitempty"`
 	Failed    bool        `json:"failed,omitempty"`
 	Nudged    []string    `json:"nudged,omitempty"` // IDs of unread messages already nudged
@@ -77,7 +84,7 @@ func (w *Watcher) window() time.Duration {
 
 // Tick runs one supervision and nudge pass.
 func (w *Watcher) Tick() (Report, error) {
-	r := Report{Nudged: map[string]int{}}
+	r := Report{Nudged: map[string]int{}, Violations: map[string][]string{}}
 	st, err := w.load()
 	if err != nil {
 		return r, err
@@ -114,7 +121,72 @@ func (w *Watcher) Tick() (Report, error) {
 			as.RestartAt = time.Time{}
 		}
 	}
+	if err := w.checkWrites(st, &r); err != nil {
+		return r, err
+	}
 	return r, w.save(st)
+}
+
+// checkWrites mails each new writes violation once; files that are no longer changed are
+// forgotten, so they are reported again if they come back (D18).
+func (w *Watcher) checkWrites(st *state, r *Report) error {
+	if w.Violations == nil {
+		return nil
+	}
+	v, err := w.Violations()
+	if err != nil {
+		return fmt.Errorf("writes check: %w", err)
+	}
+	seen := map[string]bool{}
+	var names []string // sorted, so mails go out in a stable order
+	add := func(a string) {
+		if !seen[a] {
+			seen[a] = true
+			names = append(names, a)
+		}
+	}
+	for a := range v {
+		add(a)
+	}
+	for a, as := range st.Agents {
+		if len(as.Reported) > 0 {
+			add(a)
+		}
+	}
+	sort.Strings(names)
+	for _, a := range names {
+		as := st.Agents[a]
+		if as == nil {
+			as = &agentState{}
+			st.Agents[a] = as
+		}
+		was := map[string]bool{}
+		for _, f := range as.Reported {
+			was[f] = true
+		}
+		var fresh []string
+		for _, f := range v[a] {
+			if !was[f] {
+				fresh = append(fresh, f)
+			}
+		}
+		as.Reported = append([]string(nil), v[a]...)
+		if len(fresh) == 0 {
+			continue
+		}
+		to := w.ReportTo
+		if len(to) == 0 {
+			to = []string{mail.Human}
+		}
+		if _, err := w.Store.Send(&mail.Message{From: mail.Watcher, To: to, Kind: "status",
+			Subject: fmt.Sprintf("%s changed files outside its writes", a),
+			Body: fmt.Sprintf("%s's persona may not change these files:\n  %s\nAsk it to revert them, or change the persona's writes if this is intended.\n",
+				a, strings.Join(fresh, "\n  "))}); err != nil {
+			return err
+		}
+		r.Violations[a] = fresh
+	}
+	return nil
 }
 
 func (w *Watcher) supervise(name string, as *agentState, now time.Time, r *Report) error {

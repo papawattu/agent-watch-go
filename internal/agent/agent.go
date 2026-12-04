@@ -15,6 +15,7 @@ import (
 	"agent-watch/internal/persona"
 	"agent-watch/internal/runtime"
 	"agent-watch/internal/tmux"
+	"agent-watch/internal/workspace"
 )
 
 // ErrRunning is returned when spawning an agent whose session is alive.
@@ -206,6 +207,33 @@ func (m *Manager) ensureWorktree(a *config.Agent) (string, error) {
 		return "", fmt.Errorf("git worktree add: %v: %s", err, strings.TrimSpace(out))
 	}
 	return dir, nil
+}
+
+// WriteViolations returns, for each worktree agent whose worktree exists, the changed files that
+// its persona's writes globs don't allow (D15). Agents in the main checkout aren't checked:
+// their changes can't be told apart.
+func (m *Manager) WriteViolations() (map[string][]string, error) {
+	out := map[string][]string{}
+	for i := range m.Config.Agents {
+		a := &m.Config.Agents[i]
+		if a.Persona.Workspace != "worktree" {
+			continue
+		}
+		dir := filepath.Join(m.Home, "worktrees", a.Name)
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+			continue
+		}
+		changed, err := workspace.Changed(dir, m.Config.Settings.IntegrationBranch, "aw/"+a.Name+"/")
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", a.Name, err)
+		}
+		for _, f := range changed {
+			if !workspace.Allowed(a.Persona.Writes, f) {
+				out[a.Name] = append(out[a.Name], f)
+			}
+		}
+	}
+	return out, nil
 }
 
 func git(dir string, args ...string) (string, error) {
