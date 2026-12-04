@@ -1,0 +1,54 @@
+// Package ui is the k9s-style terminal UI (aw tui). It holds no state of its own: everything
+// comes from a Backend, which the CLI builds on top of tmux and .aw/ (D21).
+package ui
+
+import (
+	"os/exec"
+	"time"
+
+	"agent-watch/internal/task"
+)
+
+// AgentRow is one agent as the agents view shows it.
+type AgentRow struct {
+	Name, Persona string
+	State         string // running | exited | stopped | orphan
+	Status        string // hook status: busy | idle | waiting | error, or ""
+	Task          string // the agent's current task, or ""
+	Model         string
+	Unread        int
+	ExitStatus    int
+	Activity      time.Time
+}
+
+// MailRow is one message in one mailbox.
+type MailRow struct {
+	Box, ID, From, Subject, Kind, Task string
+	To                                 []string
+	Date                               time.Time
+	Seen, Flagged                      bool
+}
+
+// Snapshot is everything the views show, loaded in one go.
+type Snapshot struct {
+	Project   string
+	Agents    []AgentRow
+	Tasks     []*task.Task
+	Mail      []MailRow
+	WatcherUp bool
+}
+
+// Backend is the TUI's only way to read or change anything.
+type Backend interface {
+	Load() (Snapshot, error)
+	Capture(agent string, lines int) (string, error)
+	Prompt(agent, text string) error
+	Kill(agent string) error
+	Restart(agent string) error
+	Attach(agent string) (*exec.Cmd, error)
+	// Describe returns a kubectl-describe style text. kind is agent, task or mail;
+	// for mail the id is "<box>/<message id>".
+	Describe(kind, id string) (string, error)
+	// Open returns a message's text. It marks the message read only in the human's mailbox (D26).
+	Open(box, id string) (string, error)
+}

@@ -171,14 +171,24 @@ func attachCmd(d Deps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, ok := p.Config.Agent(args[0]); !ok {
-				return fmt.Errorf("no agent %q in config", args[0])
-			}
-			argv := []string{"tmux", "-L", p.Socket, "attach-session", "-t", "=" + tmux.SessionName(args[0])}
-			if d.Getenv("TMUX") != "" {
-				argv = append([]string{"env", "-u", "TMUX"}, argv...) // nested attach to our private server
+			argv, err := attachArgv(d, p, args[0])
+			if err != nil {
+				return err
 			}
 			return d.Exec(argv)
 		},
 	}
+}
+
+// attachArgv is the command that attaches a terminal to an agent's session. aw attach and the
+// TUI's s key share it (D22).
+func attachArgv(d Deps, p *project, name string) ([]string, error) {
+	if _, ok := p.Config.Agent(name); !ok {
+		return nil, fmt.Errorf("no agent %q in config", name)
+	}
+	argv := []string{"tmux", "-L", p.Socket, "attach-session", "-t", "=" + tmux.SessionName(name)}
+	if d.Getenv("TMUX") != "" {
+		argv = append([]string{"env", "-u", "TMUX"}, argv...) // nested attach to our private server
+	}
+	return argv, nil
 }

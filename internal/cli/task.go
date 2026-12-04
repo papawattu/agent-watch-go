@@ -346,40 +346,44 @@ func taskShowCmd(d Deps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			w := cmd.OutOrStdout()
-			fmt.Fprintf(w, "ID: %s\nTitle: %s\nType: %s\nState: %s\nOwner: %s\nReviewer: %s\n",
-				t.ID, t.Title, t.Type, t.State, who(p, t.Owner), who(p, t.Reviewer))
-			if t.Spec != "" {
-				fmt.Fprintf(w, "Spec: %s\n", t.Spec)
-			}
-			if t.Branch != "" {
-				fmt.Fprintf(w, "Branch: %s\n", t.Branch)
-			}
-			if t.Parent != "" {
-				fmt.Fprintf(w, "Bug for: %s\n", t.Parent)
-			}
-			if len(t.Bugs) > 0 {
-				fmt.Fprintf(w, "Bugs: %s\n", strings.Join(t.Bugs, ", "))
-			}
-			if t.State == task.Blocked {
-				fmt.Fprintf(w, "Blocked from: %s\n", t.BlockedFrom)
-			}
-			if t.Body != "" {
-				fmt.Fprintf(w, "\n%s", t.Body)
-			}
-			fmt.Fprintln(w, "\nHistory:")
-			for _, e := range t.History {
-				move := e.To
-				if e.From != "" && e.From != e.To {
-					move = e.From + " → " + e.To
-				}
-				note := ""
-				if e.Note != "" {
-					note = " (" + e.Note + ")"
-				}
-				fmt.Fprintf(w, "  %s  %-14s %s%s\n", e.At.Format(time.RFC3339), e.By, move, note)
-			}
+			showTask(cmd.OutOrStdout(), p, t)
 			return nil
 		},
+	}
+}
+
+// showTask prints a task with its history (aw task show, and describe in the TUI).
+func showTask(w io.Writer, p *project, t *task.Task) {
+	fmt.Fprintf(w, "ID: %s\nTitle: %s\nType: %s\nState: %s\nOwner: %s\nReviewer: %s\n",
+		t.ID, t.Title, t.Type, t.State, who(p, t.Owner), who(p, t.Reviewer))
+	if t.Spec != "" {
+		fmt.Fprintf(w, "Spec: %s\n", t.Spec)
+	}
+	if t.Branch != "" {
+		fmt.Fprintf(w, "Branch: %s\n", t.Branch)
+	}
+	if t.Parent != "" {
+		fmt.Fprintf(w, "Bug for: %s\n", t.Parent)
+	}
+	if len(t.Bugs) > 0 {
+		fmt.Fprintf(w, "Bugs: %s\n", strings.Join(t.Bugs, ", "))
+	}
+	if t.State == task.Blocked {
+		fmt.Fprintf(w, "Blocked from: %s\n", t.BlockedFrom)
+	}
+	if t.Body != "" {
+		fmt.Fprintf(w, "\n%s", t.Body)
+	}
+	fmt.Fprintln(w, "\nHistory:")
+	for _, e := range t.History {
+		move := e.To
+		if e.From != "" && e.From != e.To {
+			move = e.From + " → " + e.To
+		}
+		note := ""
+		if e.Note != "" {
+			note = " (" + e.Note + ")"
+		}
+		fmt.Fprintf(w, "  %s  %-14s %s%s\n", e.At.Format(time.RFC3339), e.By, move, note)
 	}
 }

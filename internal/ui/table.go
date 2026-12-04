@@ -1,0 +1,346 @@
+package ui
+
+import (
+	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+)
+
+type row struct {
+	key   string
+	cells []string
+	style string
+	bold  bool
+	data  any
+}
+
+type hint struct{ key, label string }
+
+// binding is a key a resource handles on its selected row.
+type binding struct {
+	hint
+	run func(a *App, v *tableView, r row) tea.Cmd
+}
+
+// resource is the declarative part of a table view (PLAN §7.5).
+type resource struct {
+	name, crumb string
+	cols        []string
+	wide        int // the column that shrinks first when space runs out
+	rows        func(a *App, scope string) []row
+	bindings    []binding // enter is bindings[0] when its key is "enter"
+}
+
+// tableView is the one generic table: filtering, cursor and scrolling for any resource.
+type tableView struct {
+	res    *resource
+	scope  string // e.g. a mailbox for :mail <box>
+	filter string
+	rows   []row
+	cursor int
+	key    string // the selected row's key (D25)
+	offset int
+}
+
+func newTable(res *resource, scope, filter string) *tableView {
+	return &tableView{res: res, scope: scope, filter: filter}
+}
+
+// compileFilter checks a filter: a case-insensitive regex, or !regex to exclude.
+func compileFilter(f string) (re *regexp.Regexp, exclude bool, err error) {
+	if strings.HasPrefix(f, "!") {
+		f, exclude = f[1:], true
+	}
+	re, err = regexp.Compile("(?i)" + f)
+	return re, exclude, err
+}
+
+// recompute rebuilds the rows and puts the cursor back on the same key if it is still there.
+func (v *tableView) recompute(a *App) {
+	all := v.res.rows(a, v.scope)
+	v.rows = all
+	if v.filter != "" {
+		if re, exclude, err := compileFilter(v.filter); err == nil {
+			v.rows = nil
+			for _, r := range all {
+				if re.MatchString(strings.Join(r.cells, " ")) != exclude {
+					v.rows = append(v.rows, r)
+				}
+			}
+		}
+	}
+	for i, r := range v.rows {
+		if r.key == v.key {
+			v.cursor = i
+			return
+		}
+	}
+	v.move(v.cursor)
+}
+
+func (v *tableView) move(i int) {
+	if i >= len(v.rows) {
+		i = len(v.rows) - 1
+	}
+	if i < 0 {
+		i = 0
+	}
+	v.cursor = i
+	v.key = ""
+	if i < len(v.rows) {
+		v.key = v.rows[i].key
+	}
+}
+
+func (v *tableView) current() (row, bool) {
+	if v.cursor < len(v.rows) {
+		return v.rows[v.cursor], true
+	}
+	return row{}, false
+}
+
+func (v *tableView) title() string {
+	scope := "all"
+	if v.scope != "" {
+		scope = v.scope
+	}
+	if v.filter != "" {
+		scope = "/" + v.filter
+	}
+	return fmt.Sprintf("%s(%s)[%d]", v.res.name, scope, len(v.rows))
+}
+
+func (v *tableView) crumb() string { return v.res.crumb }
+
+func (v *tableView) hints() []hint {
+	var hs []hint
+	for _, b := range v.res.bindings {
+		hs = append(hs, b.hint)
+	}
+	return append(hs, hint{"/", "Filter"}, hint{":", "Command"}, hint{"?", "Help"})
+}
+
+func (v *tableView) handle(a *App, k tea.KeyMsg) (tea.Cmd, bool) {
+	switch k.String() {
+	case "j", "down":
+		v.move(v.cursor + 1)
+	case "k", "up":
+		v.move(v.cursor - 1)
+	case "g":
+		v.move(0)
+	case "G":
+		v.move(len(v.rows) - 1)
+	default:
+		for _, b := range v.res.bindings {
+			if b.key == k.String() {
+				r, ok := v.current()
+				if !ok {
+					return nil, true
+				}
+				return b.run(a, v, r), true
+			}
+		}
+		return nil, false
+	}
+	return nil, true
+}
+
+func (v *tableView) refresh(a *App) tea.Cmd { return nil }
+
+// body renders the header and the visible rows into w×h cells.
+func (v *tableView) body(a *App, w, h int) []string {
+	if h <= 0 {
+		return nil
+	}
+	n := len(v.res.cols)
+	widths := make([]int, n)
+	for i, c := range v.res.cols {
+		widths[i] = ansi.StringWidth(c)
+	}
+	for _, r := range v.rows {
+		for i, c := range r.cells {
+			if cw := ansi.StringWidth(c); cw > widths[i] {
+				widths[i] = cw
+			}
+		}
+	}
+	const gap = 2
+	total := func() int {
+		t := gap * (n - 1)
+		for _, x := range widths {
+			t += x
+		}
+		return t
+	}
+	for total() > w && widths[v.res.wide] > 12 {
+		widths[v.res.wide]--
+	}
+	for total() > w {
+		widest := 0
+		for i := range widths {
+			if widths[i] > widths[widest] {
+				widest = i
+			}
+		}
+		if widths[widest] <= 1 {
+			break
+		}
+		widths[widest]--
+	}
+	line := func(cells []string) string {
+		var b strings.Builder
+		for i := range widths {
+			if i > 0 {
+				b.WriteString(strings.Repeat(" ", gap))
+			}
+			c := ""
+			if i < len(cells) {
+				c = cells[i]
+			}
+			b.WriteString(fit(c, widths[i]))
+		}
+		return fit(b.String(), w)
+	}
+	out := []string{headerStyle.Render(line(v.res.cols))}
+	visible := h - 1
+	if v.cursor < v.offset {
+		v.offset = v.cursor
+	}
+	if visible > 0 && v.cursor >= v.offset+visible {
+		v.offset = v.cursor - visible + 1
+	}
+	if v.offset > len(v.rows) {
+		v.offset = 0
+	}
+	for i := v.offset; i < len(v.rows) && len(out) < h; i++ {
+		r := v.rows[i]
+		st := styles[r.style].Bold(r.bold)
+		if i == v.cursor {
+			st = st.Reverse(true)
+		}
+		out = append(out, st.Render(line(r.cells)))
+	}
+	return out
+}
+
+// The resources (PLAN §7.2).
+
+var agentsRes, tasksRes, mailRes *resource
+
+func init() {
+	agentsRes = &resource{
+		name: "Agents", crumb: "agents",
+		cols: []string{"NAME", "PERSONA", "STATE", "STATUS", "TASK", "MODEL", "UNREAD", "ACTIVE"},
+		wide: 0,
+		rows: func(a *App, _ string) []row {
+			var out []row
+			for _, ag := range a.snap.Agents {
+				state := ag.State
+				if state == "exited" {
+					state = fmt.Sprintf("exited(%d)", ag.ExitStatus)
+				}
+				active := "-"
+				if ag.State == "running" || ag.State == "exited" {
+					active = age(a.now(), ag.Activity)
+				}
+				st, bold := agentStyle(ag)
+				out = append(out, row{key: ag.Name, style: st, bold: bold, data: ag, cells: []string{
+					ag.Name, dash(ag.Persona), state, dash(ag.Status), dash(ag.Task), dash(ag.Model),
+					strconv.Itoa(ag.Unread), active}})
+			}
+			return out
+		},
+		bindings: []binding{
+			{hint{"enter", "Pane"}, func(a *App, _ *tableView, r row) tea.Cmd { return a.push(newPane(r.key)) }},
+			{hint{"s", "Attach"}, func(a *App, _ *tableView, r row) tea.Cmd { return a.attach(r.key) }},
+			{hint{"p", "Prompt"}, func(a *App, _ *tableView, r row) tea.Cmd { a.startPrompt(r.key); return nil }},
+			{hint{"r", "Restart"}, func(a *App, _ *tableView, r row) tea.Cmd {
+				a.ask("Restart "+r.key+"?", func() error { return a.b.Restart(r.key) }, "restarted "+r.key)
+				return nil
+			}},
+			{hint{"ctrl+d", "Kill"}, func(a *App, _ *tableView, r row) tea.Cmd {
+				a.ask("Kill "+r.key+"?", func() error { return a.b.Kill(r.key) }, "killed "+r.key)
+				return nil
+			}},
+			{hint{"d", "Describe"}, func(a *App, _ *tableView, r row) tea.Cmd { return a.push(newDescribe("agent", r.key)) }},
+			{hint{"t", "Tasks"}, func(a *App, _ *tableView, r row) tea.Cmd {
+				return a.push(newTable(tasksRes, "", regexp.QuoteMeta(r.key)))
+			}},
+		},
+	}
+	tasksRes = &resource{
+		name: "Tasks", crumb: "tasks",
+		cols: []string{"ID", "TITLE", "STATE", "OWNER", "REVIEWER", "BRANCH", "AGE"},
+		wide: 1,
+		rows: func(a *App, _ string) []row {
+			var out []row
+			for _, t := range a.snap.Tasks {
+				out = append(out, row{key: t.ID, style: taskStyle(t.State), data: t, cells: []string{
+					t.ID, t.Title, t.State, dash(t.Owner), dash(t.Reviewer), dash(t.Branch), age(a.now(), t.Created)}})
+			}
+			return out
+		},
+		bindings: []binding{
+			{hint{"enter", "Open"}, describeTask},
+			{hint{"o", "Owner pane"}, func(a *App, _ *tableView, r row) tea.Cmd {
+				t := a.taskByID(r.key)
+				if t == nil || t.Owner == "" {
+					a.flashError(r.key + " has no owner")
+					return nil
+				}
+				return a.push(newPane(t.Owner))
+			}},
+			{hint{"d", "Describe"}, describeTask},
+		},
+	}
+	mailRes = &resource{
+		name: "Mail", crumb: "mail",
+		cols: []string{"MAILBOX", "FROM", "SUBJECT", "KIND", "TASK", "FLAGS", "AGE"},
+		wide: 2,
+		rows: func(a *App, scope string) []row {
+			ms := make([]MailRow, 0, len(a.snap.Mail))
+			for _, m := range a.snap.Mail {
+				if scope == "" || m.Box == scope {
+					ms = append(ms, m)
+				}
+			}
+			sort.SliceStable(ms, func(i, j int) bool {
+				if !ms[i].Date.Equal(ms[j].Date) {
+					return ms[i].Date.After(ms[j].Date)
+				}
+				return ms[i].Box+ms[i].ID < ms[j].Box+ms[j].ID
+			})
+			var out []row
+			for _, m := range ms {
+				flags := ""
+				if !m.Seen {
+					flags += "N"
+				}
+				if m.Flagged {
+					flags += "F"
+				}
+				out = append(out, row{key: m.Box + "/" + m.ID, bold: mailBold(m), data: m, cells: []string{
+					m.Box, m.From, m.Subject, dash(m.Kind), dash(m.Task), dash(flags), age(a.now(), m.Date)}})
+			}
+			return out
+		},
+		bindings: []binding{
+			{hint{"enter", "Read"}, func(a *App, _ *tableView, r row) tea.Cmd {
+				m := r.data.(MailRow)
+				return a.push(newMessage(m.Box, m.ID))
+			}},
+			{hint{"d", "Describe"}, func(a *App, _ *tableView, r row) tea.Cmd {
+				return a.push(newDescribe("mail", r.key))
+			}},
+		},
+	}
+}
+
+func describeTask(a *App, _ *tableView, r row) tea.Cmd {
+	return a.push(newDescribe("task", r.key))
+}

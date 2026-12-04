@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"agent-watch/internal/tmux/tmuxtest"
 )
 
@@ -18,7 +20,8 @@ type env struct {
 	vars  map[string]string
 	tmux  *tmuxtest.Fake
 	execd [][]string
-	clk   time.Time // shared across invocations, +1s per Now() call
+	tuis  []tea.Model // models passed to Deps.RunTUI
+	clk   time.Time   // shared across invocations, +1s per Now() call
 }
 
 func newEnv(t *testing.T) *env {
@@ -30,6 +33,16 @@ func newEnv(t *testing.T) *env {
 func (e *env) runIn(as, stdin string, args ...string) (string, error) {
 	e.t.Helper()
 	var out, errb bytes.Buffer
+	root := NewRoot(e.deps(as, &out, &errb, stdin))
+	root.SetArgs(args)
+	root.SetOut(&out)
+	root.SetErr(&errb)
+	err := root.Execute()
+	return out.String(), err
+}
+
+// deps are the injected dependencies for one invocation as agent `as` ("" = human).
+func (e *env) deps(as string, out, errb *bytes.Buffer, stdin string) Deps {
 	vars := map[string]string{}
 	for k, v := range e.vars {
 		vars[k] = v
@@ -37,20 +50,16 @@ func (e *env) runIn(as, stdin string, args ...string) (string, error) {
 	if as != "" {
 		vars["AW_AGENT"] = as
 	}
-	root := NewRoot(Deps{
-		Stdout: &out, Stderr: &errb, Stdin: strings.NewReader(stdin),
+	return Deps{
+		Stdout: out, Stderr: errb, Stdin: strings.NewReader(stdin),
 		Getenv: func(k string) string { return vars[k] },
 		Getwd:  func() (string, error) { return e.root, nil },
 		Tmux:   func(string) Tmux { return e.tmux },
 		Exec:   func(argv []string) error { e.execd = append(e.execd, argv); return nil },
 		Now:    func() time.Time { e.clk = e.clk.Add(time.Second); return e.clk },
 		AwBin:  "/bin/aw",
-	})
-	root.SetArgs(args)
-	root.SetOut(&out)
-	root.SetErr(&errb)
-	err := root.Execute()
-	return out.String(), err
+		RunTUI: func(m tea.Model) error { e.tuis = append(e.tuis, m); return nil },
+	}
 }
 
 func (e *env) run(as string, args ...string) string {

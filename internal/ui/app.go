@@ -1,0 +1,542 @@
+package ui
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+
+	"agent-watch/internal/task"
+)
+
+// Options configure the App.
+type Options struct {
+	Now     func() time.Time
+	Refresh time.Duration // 0: no automatic refresh (tests send tickMsg themselves)
+	Version string
+}
+
+// view is one screen on the stack: a table or a text view.
+type view interface {
+	title() string
+	crumb() string
+	hints() []hint
+	handle(a *App, k tea.KeyMsg) (tea.Cmd, bool)
+	refresh(a *App) tea.Cmd
+	body(a *App, w, h int) []string
+}
+
+type mode int
+
+const (
+	normal mode = iota
+	command
+	filtering
+	prompting
+	confirming
+)
+
+const flashFor = 5 * time.Second
+
+// App is the Bubble Tea model.
+type App struct {
+	b    Backend
+	opts Options
+	w, h int
+	snap Snapshot
+
+	stack []view
+	mode  mode
+	input []rune
+
+	promptTo string
+	question string
+	action   func() error
+	done     string
+
+	flash    string
+	flashBad bool
+	flashAt  time.Time
+}
+
+type tickMsg struct{}
+
+type loadedMsg struct {
+	snap Snapshot
+	err  error
+}
+
+type attachedMsg struct{ err error }
+
+// actionMsg reports a finished prompt, kill or restart.
+type actionMsg struct {
+	done string
+	err  error
+}
+
+var globalKeys = []hint{
+	{":", "Command"}, {"/", "Filter"}, {"esc", "Back"}, {"?", "Help"},
+	{"j/k", "Down/Up"}, {"g/G", "Top/Bottom"}, {"ctrl+c", "Quit"},
+}
+
+func New(b Backend, o Options) *App {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	a := &App{b: b, opts: o, w: 80, h: 24}
+	a.stack = []view{newTable(agentsRes, "", "")}
+	return a
+}
+
+func (a *App) now() time.Time { return a.opts.Now() }
+
+func (a *App) Init() tea.Cmd { return a.tick() }
+
+func (a *App) tick() tea.Cmd {
+	cmds := []tea.Cmd{a.load()}
+	if a.opts.Refresh > 0 {
+		cmds = append(cmds, tea.Tick(a.opts.Refresh, func(time.Time) tea.Msg { return tickMsg{} }))
+	}
+	return tea.Batch(cmds...)
+}
+
+// load reads a snapshot off the UI goroutine (D24).
+func (a *App) load() tea.Cmd {
+	return func() tea.Msg {
+		s, err := a.b.Load()
+		return loadedMsg{snap: s, err: err}
+	}
+}
+
+func (a *App) top() view { return a.stack[len(a.stack)-1] }
+
+// selected is the key of the row under the cursor in the top view ("" if none).
+func (a *App) selected() string {
+	if t, ok := a.top().(*tableView); ok {
+		if r, ok := t.current(); ok {
+			return r.key
+		}
+	}
+	return ""
+}
+
+func (a *App) push(v view) tea.Cmd {
+	a.stack = append(a.stack, v)
+	return a.enter(v)
+}
+
+// reset replaces the whole stack (D27).
+func (a *App) reset(v view) tea.Cmd {
+	a.stack = []view{v}
+	return a.enter(v)
+}
+
+func (a *App) enter(v view) tea.Cmd {
+	switch v := v.(type) {
+	case *tableView:
+		v.recompute(a)
+	case *textView:
+		return v.fetch(a)
+	}
+	return nil
+}
+
+func (a *App) setFlash(s string, bad bool) {
+	a.flash, a.flashBad, a.flashAt = s, bad, a.now()
+}
+func (a *App) flashError(s string) { a.setFlash(s, true) }
+
+func (a *App) taskByID(id string) *task.Task {
+	for _, t := range a.snap.Tasks {
+		if t.ID == id {
+			return t
+		}
+	}
+	return nil
+}
+
+func (a *App) attach(agent string) tea.Cmd {
+	c, err := a.b.Attach(agent)
+	if err != nil {
+		a.flashError(err.Error())
+		return nil
+	}
+	return tea.ExecProcess(c, func(err error) tea.Msg { return attachedMsg{err} })
+}
+
+func (a *App) startPrompt(agent string) {
+	a.mode, a.promptTo, a.input = prompting, agent, nil
+}
+
+func (a *App) ask(question string, action func() error, done string) {
+	a.mode, a.question, a.action, a.done = confirming, question, action, done
+}
+
+func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch m := msg.(type) {
+	case tea.WindowSizeMsg:
+		a.w, a.h = m.Width, m.Height
+	case tickMsg:
+		return a, a.tick()
+	case loadedMsg:
+		if m.err != nil {
+			a.flashError("load: " + m.err.Error())
+			return a, nil
+		}
+		a.snap = m.snap
+		for _, v := range a.stack {
+			if t, ok := v.(*tableView); ok {
+				t.recompute(a)
+			}
+		}
+		return a, a.top().refresh(a)
+	case textMsg:
+		m.v.set(m.text, m.err)
+		if m.v.after != nil && m.err == nil {
+			return a, m.v.after(a)
+		}
+	case actionMsg:
+		if m.err != nil {
+			a.flashError(m.err.Error())
+		} else {
+			a.setFlash(m.done, false)
+		}
+		return a, a.load()
+	case attachedMsg:
+		if m.err != nil {
+			a.flashError("attach: " + m.err.Error())
+		}
+		return a, a.load()
+	case tea.KeyMsg:
+		if m.Type == tea.KeyCtrlC {
+			return a, tea.Quit
+		}
+		return a, a.keyMsg(m)
+	}
+	return a, nil
+}
+
+func (a *App) keyMsg(k tea.KeyMsg) tea.Cmd {
+	switch a.mode {
+	case command, filtering, prompting:
+		return a.typing(k)
+	case confirming:
+		switch k.String() {
+		case "y", "Y":
+			a.mode = normal
+			action, done := a.action, a.done
+			return func() tea.Msg { return actionMsg{done: done, err: action()} }
+		case "n", "N", "esc", "enter":
+			a.mode = normal
+		}
+		return nil
+	}
+	switch k.String() {
+	case ":":
+		a.mode, a.input = command, nil
+		return nil
+	case "/":
+		if _, ok := a.top().(*tableView); ok {
+			a.mode, a.input = filtering, nil
+		}
+		return nil
+	case "?":
+		if _, ok := a.top().(*textView); ok && strings.HasPrefix(a.top().title(), "Help(") {
+			return nil
+		}
+		return a.push(newHelp(a.top().crumb(), a.top().hints(), globalKeys))
+	case "esc":
+		if t, ok := a.top().(*tableView); ok && t.filter != "" {
+			t.filter = ""
+			t.recompute(a)
+			return nil
+		}
+		if len(a.stack) > 1 {
+			a.stack = a.stack[:len(a.stack)-1]
+			if t, ok := a.top().(*tableView); ok {
+				t.recompute(a)
+			}
+			return a.top().refresh(a)
+		}
+		return nil
+	}
+	cmd, _ := a.top().handle(a, k)
+	return cmd
+}
+
+// typing edits the one-line input of the command, filter and prompt modes.
+func (a *App) typing(k tea.KeyMsg) tea.Cmd {
+	switch k.Type {
+	case tea.KeyEsc:
+		a.mode, a.input = normal, nil
+	case tea.KeyBackspace:
+		if len(a.input) > 0 {
+			a.input = a.input[:len(a.input)-1]
+		}
+	case tea.KeySpace:
+		a.input = append(a.input, ' ')
+	case tea.KeyRunes:
+		a.input = append(a.input, k.Runes...)
+	case tea.KeyEnter:
+		text := string(a.input)
+		md := a.mode
+		a.mode, a.input = normal, nil
+		switch md {
+		case command:
+			return a.run(strings.TrimSpace(text))
+		case filtering:
+			a.setFilter(a.top().(*tableView), text)
+		case prompting:
+			if strings.TrimSpace(text) == "" {
+				return nil
+			}
+			agent := a.promptTo
+			return func() tea.Msg { return actionMsg{done: "sent to " + agent, err: a.b.Prompt(agent, text)} }
+		}
+	}
+	return nil
+}
+
+func (a *App) setFilter(t *tableView, f string) bool {
+	if _, _, err := compileFilter(f); err != nil {
+		a.flashError(fmt.Sprintf("invalid filter %q", f))
+		return false
+	}
+	t.filter = f
+	t.recompute(a)
+	return true
+}
+
+// run executes a : command (V5).
+func (a *App) run(line string) tea.Cmd {
+	f := strings.Fields(line)
+	if len(f) == 0 {
+		return nil
+	}
+	arg := ""
+	if len(f) > 1 {
+		arg = f[1]
+	}
+	var v *tableView
+	switch f[0] {
+	case "q", "quit":
+		return tea.Quit
+	case "agents", "ag":
+		v = newTable(agentsRes, "", "")
+		if arg != "" {
+			if _, _, err := compileFilter(arg); err != nil {
+				a.flashError(fmt.Sprintf("invalid filter %q", arg))
+				return nil
+			}
+			v.filter = arg
+		}
+	case "tasks", "t":
+		v = newTable(tasksRes, "", "")
+	case "mail", "m":
+		v = newTable(mailRes, arg, "")
+	case "inbox", "i":
+		v = newTable(mailRes, "human", "")
+	default:
+		a.flashError(fmt.Sprintf("unknown command %q", f[0]))
+		return nil
+	}
+	return a.reset(v)
+}
+
+// Layout.
+
+const headerLines = 4
+
+func (a *App) showHeader() bool { return a.h >= 10 }
+
+// bodyHeight is the number of content lines inside the box.
+func (a *App) bodyHeight() int {
+	h := a.h - 1 - 2 // crumbs line, box borders
+	if a.showHeader() {
+		h -= headerLines
+	}
+	if a.mode == command || a.mode == filtering || a.mode == prompting {
+		h--
+	}
+	if h < 0 {
+		h = 0
+	}
+	return h
+}
+
+func (a *App) View() string {
+	if a.w <= 0 || a.h <= 0 {
+		return ""
+	}
+	var lines []string
+	if a.showHeader() {
+		lines = append(lines, a.header()...)
+	}
+	switch a.mode {
+	case command:
+		lines = append(lines, clip(" "+titleStyle.Render(":")+string(a.input)+"█", a.w))
+	case filtering:
+		lines = append(lines, clip(" "+titleStyle.Render("/")+string(a.input)+"█", a.w))
+	case prompting:
+		lines = append(lines, clip(" "+titleStyle.Render("prompt "+a.promptTo+">")+" "+string(a.input)+"█", a.w))
+	}
+	lines = append(lines, a.box()...)
+	lines = append(lines, a.footer())
+	for len(lines) < a.h {
+		lines = append(lines, "")
+	}
+	return strings.Join(lines[:a.h], "\n")
+}
+
+func (a *App) header() []string {
+	busy, open, review, unread := 0, 0, 0, 0
+	for _, ag := range a.snap.Agents {
+		if ag.State == "running" && ag.Status == "busy" {
+			busy++
+		}
+	}
+	for _, t := range a.snap.Tasks {
+		if t.Open() {
+			open++
+		}
+		if t.State == task.InReview {
+			review++
+		}
+	}
+	for _, m := range a.snap.Mail {
+		if m.Box == "human" && !m.Seen {
+			unread++
+		}
+	}
+	watcher := "ok"
+	if !a.snap.WatcherUp {
+		watcher = "down"
+	}
+	left := []string{
+		labelStyle.Render(" Project: ") + dash(a.snap.Project),
+		labelStyle.Render(" Team:    ") + fmt.Sprintf("%d (%d busy)", len(a.snap.Agents), busy),
+		labelStyle.Render(" Tasks:   ") + fmt.Sprintf("%d (%d in review)", open, review),
+		labelStyle.Render(" Unread:  ") + strconv.Itoa(unread) + "   watcher: " + watcher,
+	}
+	logo := []string{"┌─┐┬ ┬", "├─┤│││", "┴ ┴└┴┘", dash(a.opts.Version)}
+	const leftW, logoW = 30, 9
+	hintsW := a.w - leftW - logoW
+	showLogo := hintsW >= 20
+	if !showLogo {
+		hintsW = a.w - leftW
+	}
+	cols := hintColumns(a.top().hints(), hintsW)
+	out := make([]string, headerLines)
+	for i := range out {
+		l := fit(left[i], leftW) + fit(cols[i], hintsW)
+		if showLogo {
+			l += fit(logoStyle.Render(logo[i]), logoW)
+		}
+		out[i] = clip(l, a.w)
+	}
+	return out
+}
+
+func keyLabel(k string) string { return "<" + strings.ReplaceAll(k, "+", "-") + ">" }
+
+// hintColumns lays hints out in columns of four rows, as k9s does, within w cells.
+func hintColumns(hs []hint, w int) []string {
+	rows := make([]string, headerLines)
+	used := 0
+	for c := 0; c*headerLines < len(hs); c++ {
+		col := hs[c*headerLines : min(len(hs), (c+1)*headerLines)]
+		kw, lw := 0, 0
+		for _, h := range col {
+			kw = max(kw, len(keyLabel(h.key)))
+			lw = max(lw, len(h.label))
+		}
+		cw := kw + 1 + lw + 2
+		if used+cw > w {
+			break
+		}
+		for i := range rows {
+			cell := strings.Repeat(" ", cw)
+			if i < len(col) {
+				cell = keyStyle.Render(fit(keyLabel(col[i].key), kw)) + " " + fit(col[i].label, lw+2)
+			}
+			rows[i] += cell
+		}
+		used += cw
+	}
+	return rows
+}
+
+func (a *App) box() []string {
+	inner := a.bodyHeight()
+	cw := a.w - 4
+	title := " " + a.top().title() + " "
+	if ansi.StringWidth(title) > a.w-2 {
+		title = clip(title, max(a.w-2, 0))
+	}
+	tw := ansi.StringWidth(title)
+	lft := max((a.w-2-tw)/2, 0)
+	rgt := max(a.w-2-tw-lft, 0)
+	top := frameStyle.Render("┌"+strings.Repeat("─", lft)) + titleStyle.Render(title) + frameStyle.Render(strings.Repeat("─", rgt)+"┐")
+	out := []string{clip(top, a.w)}
+	body := a.top().body(a, cw, inner)
+	if a.mode == confirming {
+		body = a.dialog(body, cw, inner)
+	}
+	side := frameStyle.Render("│")
+	for i := 0; i < inner; i++ {
+		l := ""
+		if i < len(body) {
+			l = body[i]
+		}
+		out = append(out, clip(side+" "+fit(l, cw)+" "+side, a.w))
+	}
+	out = append(out, clip(frameStyle.Render("└"+strings.Repeat("─", max(a.w-2, 0))+"┘"), a.w))
+	return out
+}
+
+// dialog draws the k9s-style centred confirmation over the body. No is the default (D23).
+func (a *App) dialog(body []string, w, h int) []string {
+	q := " " + a.question + " "
+	opts := " <y> Yes   [<n> No] "
+	dw := min(max(ansi.StringWidth(q), ansi.StringWidth(opts))+2, w)
+	box := []string{
+		"┌" + clip("─ Confirm "+strings.Repeat("─", max(dw-12, 0)), dw-2) + "┐",
+		"│" + fit(q, dw-2) + "│",
+		"│" + fit(opts, dw-2) + "│",
+		"└" + strings.Repeat("─", max(dw-2, 0)) + "┘",
+	}
+	out := make([]string, h)
+	copy(out, body)
+	start := max((h-len(box))/2, 0)
+	pad := strings.Repeat(" ", max((w-dw)/2, 0))
+	for i, l := range box {
+		if start+i < h {
+			out[start+i] = pad + dialogStyle.Render(clip(l, w))
+		}
+	}
+	return out
+}
+
+func (a *App) footer() string {
+	var cs []string
+	for _, v := range a.stack {
+		cs = append(cs, crumbStyle.Render("<"+v.crumb()+">"))
+	}
+	left := " " + strings.Join(cs, " > ")
+	right := ""
+	if a.flash != "" && a.now().Sub(a.flashAt) < flashFor {
+		st := flashStyle
+		if a.flashBad {
+			st = flashErr
+		}
+		right = st.Render(a.flash) + " "
+	}
+	rw := ansi.StringWidth(right)
+	if rw > a.w {
+		return clip(right, a.w)
+	}
+	return fit(left, a.w-rw) + right
+}

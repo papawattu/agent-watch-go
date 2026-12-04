@@ -1,0 +1,265 @@
+package cli
+
+import (
+	"bytes"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/spf13/cobra"
+
+	"agent-watch/internal/agent"
+	"agent-watch/internal/mail"
+	"agent-watch/internal/task"
+	"agent-watch/internal/tmux"
+	"agent-watch/internal/ui"
+)
+
+// tuiBackend is the real ui.Backend, built on the loaded project (D21).
+type tuiBackend struct {
+	d Deps
+	p *project
+}
+
+// newTUIBackend loads the project once; the TUI then reads it through the backend.
+func newTUIBackend(d Deps) (*tuiBackend, error) {
+	p, err := d.load()
+	if err != nil {
+		return nil, err
+	}
+	return &tuiBackend{d: d, p: p}, nil
+}
+
+// boxes are the mailboxes the TUI lists: every agent's and the human's.
+func (b *tuiBackend) boxes() []string {
+	bs := []string{mail.Human}
+	for _, a := range b.p.Config.Agents {
+		bs = append(bs, a.Name)
+	}
+	return bs
+}
+
+func (b *tuiBackend) Load() (ui.Snapshot, error) {
+	p := b.p
+	s := ui.Snapshot{Project: p.Config.Settings.Project, WatcherUp: p.Tmux.HasSession(tmux.WatcherSession)}
+	if s.Project == "" {
+		s.Project = filepath.Base(p.Root)
+	}
+	tasks, err := p.Tasks.List()
+	if err != nil {
+		return s, err
+	}
+	s.Tasks = tasks
+	sts, err := p.Manager.Status()
+	if err != nil {
+		return s, err
+	}
+	for _, st := range sts {
+		r := ui.AgentRow{Name: st.Agent, Persona: st.Persona, State: string(st.State), ExitStatus: st.ExitStatus,
+			Activity: st.Activity, Status: p.Manager.HookStatus(st.Agent), Task: currentTask(tasks, st.Agent)}
+		if a, ok := p.Config.Agent(st.Agent); ok {
+			r.Model = a.Model
+		}
+		s.Agents = append(s.Agents, r)
+	}
+	for _, box := range b.boxes() {
+		es, err := p.Store.List(box, false)
+		if err != nil {
+			return s, err
+		}
+		for _, e := range es {
+			m := e.Message
+			s.Mail = append(s.Mail, ui.MailRow{Box: box, ID: m.ID, From: m.From, To: m.To, Subject: m.Subject,
+				Kind: m.Kind, Task: m.Task, Date: m.Date, Seen: e.Seen, Flagged: e.Flagged})
+			if !e.Seen {
+				for i := range s.Agents {
+					if s.Agents[i].Name == box {
+						s.Agents[i].Unread++
+					}
+				}
+			}
+		}
+	}
+	return s, nil
+}
+
+// currentTask is the open task the agent owns that changed most recently.
+func currentTask(ts []*task.Task, owner string) string {
+	var best *task.Task
+	for _, t := range ts {
+		if t.Owner == owner && t.Open() && (best == nil || !t.Updated.Before(best.Updated)) {
+			best = t
+		}
+	}
+	if best == nil {
+		return ""
+	}
+	return best.ID
+}
+
+func (b *tuiBackend) Capture(name string, lines int) (string, error) {
+	s, err := runningSession(b.p, name)
+	if err != nil {
+		return "", err
+	}
+	return b.p.Tmux.Capture(s, lines, true)
+}
+
+func (b *tuiBackend) Prompt(name, text string) error {
+	s, err := runningSession(b.p, name)
+	if err != nil {
+		return err
+	}
+	return b.p.Tmux.SendText(s, text)
+}
+
+func (b *tuiBackend) Kill(name string) error {
+	if _, ok := b.p.Config.Agent(name); !ok {
+		return fmt.Errorf("no agent %q in config", name)
+	}
+	return b.p.Manager.Stop(name)
+}
+
+// Restart is kill then spawn (D23); a stopped agent is just started.
+func (b *tuiBackend) Restart(name string) error {
+	if _, ok := b.p.Config.Agent(name); !ok {
+		return fmt.Errorf("no agent %q in config", name)
+	}
+	if b.p.Tmux.HasSession(tmux.SessionName(name)) {
+		if err := b.p.Manager.Stop(name); err != nil {
+			return err
+		}
+	}
+	return b.p.Manager.Spawn(name)
+}
+
+func (b *tuiBackend) Attach(name string) (*exec.Cmd, error) {
+	argv, err := attachArgv(b.d, b.p, name)
+	if err != nil {
+		return nil, err
+	}
+	return exec.Command(argv[0], argv[1:]...), nil
+}
+
+func (b *tuiBackend) Describe(kind, id string) (string, error) {
+	var w bytes.Buffer
+	switch kind {
+	case "agent":
+		return b.describeAgent(id)
+	case "task":
+		t, err := b.p.Tasks.Get(id)
+		if err != nil {
+			return "", err
+		}
+		showTask(&w, b.p, t)
+	case "mail":
+		box, ref, ok := strings.Cut(id, "/")
+		if !ok {
+			return "", fmt.Errorf("mail %q: want <box>/<id>", id)
+		}
+		e, err := b.p.Store.Get(box, ref)
+		if err != nil {
+			return "", fmt.Errorf("mail %s: %w", id, err)
+		}
+		fmt.Fprintf(&w, "Mailbox: %s\nPath: %s\nSeen: %v\nReplied: %v\nFlagged: %v\nHops: %d\n",
+			box, e.Path(), e.Seen, e.Replied, e.Flagged, e.Message.Hops)
+		if e.Message.InReplyTo != "" {
+			fmt.Fprintf(&w, "In-Reply-To: %s\n", e.Message.InReplyTo)
+		}
+		w.WriteString("\n")
+		printMessage(&w, e.Message)
+	default:
+		return "", fmt.Errorf("cannot describe %q", kind)
+	}
+	return w.String(), nil
+}
+
+func (b *tuiBackend) describeAgent(name string) (string, error) {
+	a, ok := b.p.Config.Agent(name)
+	if !ok {
+		return "", fmt.Errorf("no agent %q in config", name)
+	}
+	var w bytes.Buffer
+	ps := a.Persona
+	fmt.Fprintf(&w, "Name: %s\nPersona: %s\nDescription: %s\nRuntime: %s\nModel: %s\nWorkspace: %s\n",
+		a.Name, ps.Name, ps.Description, ps.Runtime, dash(a.Model), dash(ps.Workspace))
+	fmt.Fprintf(&w, "Capabilities: %s\nWrites: %s\nAllow from: %s\n",
+		dash(strings.Join(ps.Capabilities, ", ")), dash(strings.Join(ps.Writes, ", ")), dash(strings.Join(ps.Mail.AllowFrom, ", ")))
+	sts, err := b.p.Manager.Status()
+	if err != nil {
+		return "", err
+	}
+	for _, st := range sts {
+		if st.Agent == name {
+			fmt.Fprintf(&w, "State: %s\n", st.State)
+			if st.State == agent.Exited {
+				fmt.Fprintf(&w, "Exit status: %d\n", st.ExitStatus)
+			}
+			if st.State != agent.Stopped {
+				fmt.Fprintf(&w, "Status: %s\nLast activity: %s\n", dash(b.p.Manager.HookStatus(name)), st.Activity.Format(time.RFC3339))
+			}
+		}
+	}
+	all, err := b.p.Store.List(name, false)
+	if err != nil {
+		return "", err
+	}
+	unread, _ := b.p.Store.List(name, true)
+	fmt.Fprintf(&w, "Mail: %d (%d unread)\n", len(all), len(unread))
+	ts, err := b.p.Tasks.List()
+	if err != nil {
+		return "", err
+	}
+	var owned, reviewing []string
+	for _, t := range ts {
+		if !t.Open() {
+			continue
+		}
+		if t.Owner == name {
+			owned = append(owned, t.ID+" ("+t.State+")")
+		}
+		if t.Reviewer == name {
+			reviewing = append(reviewing, t.ID+" ("+t.State+")")
+		}
+	}
+	fmt.Fprintf(&w, "Tasks: %s\nReviewing: %s\n", dash(strings.Join(owned, ", ")), dash(strings.Join(reviewing, ", ")))
+	return w.String(), nil
+}
+
+// Open returns a message; only the human's own mail is marked read (D26).
+func (b *tuiBackend) Open(box, id string) (string, error) {
+	get := b.p.Store.Get
+	if box == mail.Human {
+		get = b.p.Store.Read
+	}
+	e, err := get(box, id)
+	if err != nil {
+		return "", err
+	}
+	var w bytes.Buffer
+	printMessage(&w, e.Message)
+	return w.String(), nil
+}
+
+func tuiCmd(d Deps) *cobra.Command {
+	return &cobra.Command{
+		Use:   "tui",
+		Short: "Open the k9s-style terminal UI",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			b, err := newTUIBackend(d)
+			if err != nil {
+				return err
+			}
+			m := ui.New(b, ui.Options{Now: d.Now, Refresh: time.Second, Version: Version})
+			if d.RunTUI != nil {
+				return d.RunTUI(m)
+			}
+			_, err = tea.NewProgram(m, tea.WithAltScreen()).Run()
+			return err
+		},
+	}
+}

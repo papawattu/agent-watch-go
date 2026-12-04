@@ -2,6 +2,8 @@
 package e2e
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -337,4 +339,134 @@ func TestE2EBranchReviewMerge(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(p.dir, "feature.go")); err != nil {
 		t.Fatal("feature.go is not on main")
 	}
+}
+
+// tuiServer runs `aw tui` in a pane of its own tmux server, separate from the project's.
+type tuiServer struct {
+	t    *testing.T
+	sock string
+}
+
+func (p *project) startTUI() *tuiServer {
+	p.t.Helper()
+	s := &tuiServer{t: p.t, sock: fmt.Sprintf("aw-tui-%d", time.Now().UnixNano())}
+	p.t.Cleanup(func() { s.tmux("kill-server") })
+	cmd := fmt.Sprintf("env -u AW_AGENT -u AW_HOME %s tui", awBin)
+	if out, err := s.tmux("new-session", "-d", "-s", "tui", "-x", "120", "-y", "30", "-c", p.dir, cmd); err != nil {
+		p.t.Fatalf("starting tui: %v\n%s", err, out)
+	}
+	return s
+}
+
+func (s *tuiServer) tmux(args ...string) (string, error) {
+	out, err := exec.Command("tmux", append([]string{"-L", s.sock}, args...)...).CombinedOutput()
+	return string(out), err
+}
+
+func (s *tuiServer) screen() string {
+	out, _ := s.tmux("capture-pane", "-p", "-t", "tui")
+	return out
+}
+
+// send types keys (tmux key names such as Enter, Escape, C-d) into the TUI.
+func (s *tuiServer) send(keys ...string) {
+	s.t.Helper()
+	if out, err := s.tmux(append([]string{"send-keys", "-t", "tui"}, keys...)...); err != nil {
+		s.t.Fatalf("send-keys %v: %v\n%s", keys, err, out)
+	}
+}
+
+func (s *tuiServer) typeText(text string) {
+	s.t.Helper()
+	if out, err := s.tmux("send-keys", "-t", "tui", "-l", text); err != nil {
+		s.t.Fatalf("send-keys -l: %v\n%s", err, out)
+	}
+}
+
+// waitFor waits until the TUI's screen satisfies ok.
+func (s *tuiServer) waitFor(what string, ok func(string) bool) {
+	s.t.Helper()
+	var scr string
+	for i := 0; i < 50; i++ {
+		if scr = s.screen(); ok(scr) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	s.t.Fatalf("TUI never showed %s:\n%s", what, scr)
+}
+
+func (s *tuiServer) shows(want string) {
+	s.t.Helper()
+	s.waitFor(fmt.Sprintf("%q", want), func(scr string) bool { return strings.Contains(scr, want) })
+}
+
+// projectSocket mirrors cli.socketFor.
+func projectSocket(dir string) string {
+	sum := sha256.Sum256([]byte(dir))
+	return "aw-" + filepath.Base(dir) + "-" + hex.EncodeToString(sum[:3])
+}
+
+// X9: the TUI drives real agents in real tmux (rule 10).
+func TestE2ETUI(t *testing.T) {
+	e2e(t)
+	p := newProject(t, "orchestrator", "architect")
+	p.must("up", "--no-watch")
+	p.must("task", "new", "-s", "Login")
+	s := p.startTUI()
+
+	s.shows("Agents(all)[2]")
+	s.shows("architect")
+
+	s.send(":")
+	s.typeText("tasks")
+	s.send("Enter")
+	s.shows("Tasks(all)[1]")
+	s.shows("Login")
+	s.send(":")
+	s.typeText("ag")
+	s.send("Enter")
+	s.shows("Agents(all)[2]")
+
+	// p: the line reaches the selected agent's real pane (architect sorts first).
+	s.send("p")
+	s.shows("prompt architect>")
+	s.typeText("echo TUI-$((40+2))")
+	s.send("Enter")
+	s.shows("sent to architect")
+	p.inPane("architect", "true", "TUI-42")
+
+	// s: the TUI suspends and the attached session fills its pane; detaching resumes the TUI.
+	s.send("s")
+	s.waitFor("the attached architect session", func(scr string) bool {
+		return strings.Contains(scr, "TUI-42") && !strings.Contains(scr, "Agents(")
+	})
+	if out, err := exec.Command("tmux", "-L", projectSocket(p.dir), "detach-client", "-s", "aw-architect").CombinedOutput(); err != nil {
+		t.Fatalf("detach: %v\n%s", err, out)
+	}
+	s.shows("Agents(all)[2]")
+
+	// ctrl-d asks first: n keeps the agent, y kills it.
+	s.send("C-d")
+	s.shows("Kill architect?")
+	s.send("n")
+	s.waitFor("the dialog to close", func(scr string) bool { return !strings.Contains(scr, "Kill architect?") })
+	if w := p.who(); w["architect"].State != "running" {
+		t.Fatalf("cancelled kill stopped the agent: %+v", w["architect"])
+	}
+	s.send("C-d")
+	s.shows("Kill architect?")
+	s.send("y")
+	s.shows("killed architect")
+	if w := p.who(); w["architect"].State != "stopped" {
+		t.Fatalf("after kill: %+v", w["architect"])
+	}
+
+	s.send(":")
+	s.typeText("q")
+	s.send("Enter")
+	eventually(t, "the TUI to quit", func() bool {
+		_, err := s.tmux("has-session", "-t", "tui")
+		return err != nil
+	})
 }

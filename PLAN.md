@@ -376,6 +376,7 @@ Compose opens as a modal form (Kind and Task fields included) (To with autocompl
 - Header, crumbs and flash are separate components. The header draws its key hints from the top view's `Hints()`.
 - The command prompt and filter are a single `textinput` overlay with different modes.
 - Data comes from small watchers (tmux poller, mail fsnotify, status files) that send `tea.Msg`s. Views never call tmux directly.
+- *As built (cycle 9):* one `internal/ui` package. All reads and actions go through a `ui.Backend` interface that the CLI implements (D21). Data is a snapshot reloaded every second instead of fsnotify. Attach always suspends the TUI and runs a nested attach; the `display-popup` variant is deferred (D22).
 
 The TUI holds no state of its own. Everything comes from tmux and `.aw/`, so quitting and reopening is safe, and several TUIs can watch the same workspace.
 
@@ -405,7 +406,7 @@ Top-level commands: `aw init`, `aw watch`, `aw up [agent]` (start the team, laun
 
 ## 9. Milestones
 
-**Status (2026-12-04):** Phase 0 ✅, Phase 1 ✅, Phase 2 ✅, end-to-end tests ✅, Phase 4 watcher ✅ (supervision, nudges, `allow_from`, rate limit; not yet heuristic idle detection or the control socket), Phase 4b tasks ✅ (state machine driven by mail at send time, bugs, capabilities), worktree workflow ✅ (kind permissions, task branches, review checkout, merge, writes check). Not yet: qa worktree fast-forward after merges, the `scripts/demo.sh` full-workflow run. Next: cycle 9 (TUI). See `docs/tdd/LOG.md`.
+**Status (2026-12-04):** Phase 0 ✅, Phase 1 ✅, Phase 2 ✅, end-to-end tests ✅, Phase 4 watcher ✅ (supervision, nudges, `allow_from`, rate limit; not yet heuristic idle detection or the control socket), Phase 4b tasks ✅ (state machine driven by mail at send time, bugs, capabilities), worktree workflow ✅ (kind permissions, task branches, review checkout, merge, writes check), TUI v1 ✅ (`aw tui`: frame, `:agents`/`:tasks`/`:mail`/`:inbox`, filter, pane, describe, message, prompt, attach, restart/kill with confirmation). Not yet: compose/reply and task actions in the TUI, qa worktree fast-forward after merges, the `scripts/demo.sh` full-workflow run. Next: cycle 10 (TUI compose and task actions). See `docs/tdd/LOG.md`.
 
 | Phase | Scope | Done when |
 |---|---|---|

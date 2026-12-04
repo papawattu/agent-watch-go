@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 
 	"agent-watch/internal/agent"
@@ -37,6 +38,7 @@ type Deps struct {
 	Exec           func(argv []string) error // replaces the process (attach)
 	Now            func() time.Time
 	AwBin          string
+	RunTUI         func(m tea.Model) error // runs the TUI program; nil means a real full-screen one
 }
 
 // NewRoot builds the aw command tree.
@@ -52,10 +54,13 @@ func NewRoot(d Deps) *cobra.Command {
 		initCmd(d),
 		upCmd(d), downCmd(d), whoCmd(d), attachCmd(d), statusCmd(d),
 		promptCmd(d), peekCmd(d), watchCmd(d),
-		mailCmd(d), taskCmd(d), reviewCmd(d), mergeCmd(d), checkCmd(d),
+		mailCmd(d), taskCmd(d), reviewCmd(d), mergeCmd(d), checkCmd(d), tuiCmd(d),
 	)
 	return root
 }
+
+// Version is shown in the TUI header.
+const Version = "v0.1.0"
 
 const (
 	homeDir    = ".aw"

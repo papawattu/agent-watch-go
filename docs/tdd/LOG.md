@@ -635,7 +635,180 @@ Totals: 137 tests pass (`-race`); E2E stable over 3 runs (now including X8, the 
 - Persona copies made by `aw init` before this cycle lack the `review`/`qa`/`accept` capabilities. The refusal names the missing capability, but there is no `aw personas upgrade`.
 - Carried over: heuristic idle detection, a watcher alert for tasks that stop moving, an opt-in real-`claude` E2E test.
 
-## Cycle 9+: TUI (k9s style)
-*Refined after cycle 8:* the TUI only reads and drives what exists (agents, tasks, mail, writes violations). Rules 25–27 apply to its actions: `ctrl-d` kill and `r` restart are refusal-capable, so their tests check that nothing happened when they are cancelled.
-- Golden snapshots (`teatest`) for each view. View-stack, crumb and filter/sort behaviour through key events. All data comes from fakes.
-- A rule-10 check for the TUI: attach (`s`) suspends and resumes correctly when run inside a real tmux, using a tmux-in-tmux integration test.
+## Cycle 9: TUI v1 (k9s style)
+
+Scope is PLAN Phase 3, cut to what can be watched and driven with the code that exists. The TUI reads agents, tasks and mail, and drives agents (pane, prompt, attach, restart, kill).
+**Moved to cycle 10:** compose and reply, task actions (`a` assign, `b` block), sort keys, number-key scopes, marking, skins, and the `:threads`/`:log`/`:groups`/`:nudges` views.
+
+### Decisions made while planning (before any tests)
+- **D20 Test the model, not the program.** `teatest` is in `x/exp` (pre-release) and not in the module cache. A Bubble Tea model is just `Update(msg)` and `View()`, so tests send key messages to the model and compare `View()` with golden files (`-update` rewrites them). The real program loop and terminal are covered by an E2E test in real tmux (rule 10). Goldens are rendered without colour, so colour is tested through each row's *style name* instead.
+- **D21 Views never touch tmux, git or `.aw/` directly.** Everything goes through a `ui.Backend` interface: `Load` returns a snapshot, and there are actions for capture, prompt, kill, restart, attach, describe and open-message. The CLI provides the real backend on top of `project`; tests use a fake that records every call (rules 20 and 25).
+- **D22 Attach always suspends the TUI** (`tea.ExecProcess`) and runs the same command as `aw attach`, including the nested `env -u TMUX` form inside tmux. The `display-popup` option is deferred: it needs an attached tmux client, which a headless test can't provide. `aw attach` and the TUI share one function that builds the argv, so they can't drift.
+- **D23 Restart is kill then spawn**, because `Spawn` refuses a live session. Restart and kill both ask first in a centred dialog. **No** is the default, so `enter`, `n` and `esc` all cancel. Rule 25: the cancel tests check the fake recorded no call.
+- **D24 Refresh on a tick** (`refresh_ms`, default 1000). The load runs as a `tea.Cmd`, off the UI goroutine. A load error is shown as a red flash, and the last good data stays on screen. Flash messages fade after 5s on the model's injected clock.
+- **D25 The cursor follows the row, not its index.** Rows have a key (agent name, task ID, mailbox/message ID). After a refresh, or after a filter changes, the cursor goes back to the same key if it is still there. An agent that crashes and moves in the table keeps its selection.
+- **D26 Reading mail in the TUI marks it read only in the human's own mailbox.** Opening a message in an agent's mailbox uses `Get`, not `Read`, so the human looking around doesn't change what the agent will see as unread.
+- **D27 `:` commands replace the whole view stack** (k9s: a command opens a new top-level view). `enter` pushes, `esc` pops, and the root is never popped. `esc` with an active filter clears the filter first.
+
+### Plan
+Package `internal/ui`: the app (view stack, header, hints, crumbs, flash, command/filter/prompt input, confirm dialog, help) and one generic table view, configured per resource (agents, tasks, mail), plus a text view (pane, describe, message).
+- **V1 Frame (golden):** the agents view at 100×20 with three agents. Header: project, `Team: 3 (1 busy)`, `Tasks: 2 (1 in review)`, human unread, `watcher: ok`; the agents view's key hints; box title `Agents(all)[3]`; crumbs `<agents>`. Same golden at watcher down (`watcher: down`).
+- **V2 Row styles:** busy → `busy`, idle → `idle`, waiting → `waiting`, exited or hook error → `error`, stopped → `stopped`; unread > 0 adds bold. Tasks: changes-requested/qa-failed/blocked → `error`, in-review/in-qa → `waiting`, done states → `stopped`.
+- **V3 Navigation:** `j`/`k`/arrows, `g`/`G`, clamped at both ends. D25: after a refresh that inserts a row above the cursor, the same agent is still selected. If the row is gone, the cursor clamps.
+- **V4 Filter:** `/build` then enter shows only matching rows, with title `Agents(/build)[2]`. Matching is case-insensitive, and `!build` excludes. An invalid regex (`/[`) flashes an error naming the pattern and leaves the rows unchanged (rule 25). `esc` clears the filter; `esc` at the root with no filter does nothing.
+- **V5 Commands:**
+  - `:tasks`/`:t`, `:mail`/`:m`, `:m orchestrator` (title `Mail(orchestrator)[n]`), `:inbox`/`:i` (`Mail(human)`), `:agents build` (opens with the filter set).
+  - `:nope` flashes `unknown command "nope"` and keeps the view (rule 26 phrase). `esc` cancels the prompt with no change. `:q` quits.
+- **V6 Stack:** `enter` on an agent opens its pane, with crumbs `<agents> > <builder-1>`. `esc` goes back with the cursor still on builder-1. A `:` command from a pushed view resets the stack (D27).
+- **V7 Pane view:** shows `Capture(agent, height)` and replaces it on each refresh. `f` stops following: refreshes then make no Capture calls (fake counts them), and the title shows it. The pane of a stopped agent shows the error text instead of crashing.
+- **V8 Describe `d`:** agent → persona, model, workspace, capabilities, hook status, mail counts, tasks owned. Task → the same text as `aw task show`. Message → headers plus file path.
+- **V9 Mail:** columns MAILBOX, FROM, SUBJECT, KIND, TASK, FLAGS, AGE; unread rows bold. `enter` opens the message. D26: in `human`, Open marks it read; in `orchestrator`, it doesn't (checked in the CLI backend test with the real store).
+- **V10 Tasks:** columns ID, TITLE, STATE, OWNER, REVIEWER, BRANCH, AGE. `enter` describes the task; `o` opens the owner's pane (a task with no owner flashes an error and pushes nothing). On the agents view, `t` opens tasks filtered to that agent.
+- **V11 Prompt `p`:** an input titled `prompt builder-1>`; `enter` calls `Prompt("builder-1", text)` and flashes `sent to builder-1`. `esc` or an empty line sends nothing (rule 25). A backend error flashes red with its message.
+- **V12 Kill/restart (D23):** `ctrl-d` asks `Kill builder-1?`; `n`, `esc` and `enter` (default No) make no call; `y` calls Kill once and flashes. `r` does the same with Restart.
+- **V13 Attach `s`:** asks the backend for builder-1's attach command and returns a non-nil command; the attach-finished message triggers a reload. A backend error (agent stopped) flashes the error and execs nothing.
+- **V14 Refresh (D24):** the tick returns a load command; a load error flashes and keeps the old rows; a flash is gone 5s later.
+- **V15 Size:** for every view at 60×12 and 100×20, no rendered line is wider than the terminal and the output never has more lines than the height. With 30 agents at height 12, the cursor row stays visible while moving down.
+- **V16 Help `?`:** lists the current view's keys plus the global keys; `esc` closes it.
+- **C1 CLI backend `Load`** (real store, board and config with a fake tmux): agent rows carry hook status, unread count, model and current task (the owner's open task). Mail is listed across all mailboxes. `WatcherUp` reflects the `aw-watcher` session.
+- **C2 Backend actions:**
+  - `Prompt` to a stopped agent is refused naming "not running".
+  - `Kill` kills the session.
+  - `Restart` kills and starts a new session, and also starts a stopped agent.
+  - `Attach` argv equals what `aw attach` execs.
+  - `Open` marks read only in `human`, per D26.
+- **C3 `aw tui`** runs the model through `Deps.RunTUI` (a fake in tests). Outside a project it fails with the `aw init` hint and doesn't start the UI.
+- **X9 (E2E, rule 10):** `aw tui` in a pane of a *separate* tmux server, against a project with two shell agents.
+  1. The agents table appears.
+  2. `:tasks` then enter shows the task view.
+  3. `p` sends a line that shows up in the agent's real pane.
+  4. `s` attaches: the TUI's pane shows the agent's shell. `C-b d` detaches back to the TUI, which redraws the table.
+  5. `ctrl-d` then `n` leaves the agent running; `ctrl-d` then `y` kills it, and `aw who` shows it stopped.
+- **Fixture notes (rule 23):**
+  - Golden tests need a fixed clock and size.
+  - lipgloss must render without colour (set explicitly, not left to TTY detection).
+  - The C-tests' `Restart` of a worktree persona needs git, so they use `devops` (main checkout).
+  - The default team names agents builder-1 and builder-2.
+  - The E2E's second tmux server must be killed in cleanup, or the leak check fails.
+- **Existing tests touched (rule 27):** `TestAttach` keeps passing through the shared argv function. Adding `Deps.RunTUI` doesn't change any existing Deps construction (nil field).
+- **Mutation targets:**
+  - the D25 key-following;
+  - `!` exclusion;
+  - the invalid-regex guard;
+  - the confirm default;
+  - the `y` key;
+  - D26's human-only read;
+  - follow-off skipping Capture;
+  - the never-pop-root rule;
+  - line truncation;
+  - load-error keeping rows;
+  - flash expiry;
+  - status → style mapping.
+
+
+### Red
+- Stubs first:
+  - the `ui` package with `Backend`, `Snapshot` and the row types;
+  - an `App` whose `Update`/`View` do nothing;
+  - zero-valued style functions;
+  - the CLI `tuiBackend` with zero-valued methods;
+  - `aw tui` returning "todo";
+  - `Deps.RunTUI`.
+- Bubble Tea v1.3.11 and Lip Gloss v1.1.0 added (PLAN §2).
+- The CLI test `env` now builds its `Deps` in one helper (`e.deps`), so the backend tests can construct a backend the same way `aw` does.
+- `go vet` clean. **20 tests failed:**
+  - 15 UI tests, 4 CLI tests and X9.
+- One CLI test **panicked** at first: it indexed an empty mail list. I added a `one(...)` helper that fails with a message instead.
+
+### Green
+- **The UI.**
+  - One generic `tableView`: filter, cursor that follows the row key (D25), scrolling, column shrinking. It is configured by three declarative resources (agents, tasks, mail), each a column list, a row builder and key bindings.
+  - One `textView` for pane, describe, message and help.
+  - The App holds the stack, a single-line input with three modes (command, filter, prompt), the confirm dialog, and the flash.
+  - Every backend call except `Attach` runs as a `tea.Cmd` (D24). `Attach` has to be synchronous, because `tea.ExecProcess` needs the `*exec.Cmd`.
+- **The backend.**
+  - `Load` assembles the snapshot from `Manager.Status`, hook status files, `Board.List` and `Store.List` for every mailbox.
+  - `Kill`/`Restart` use a new `Manager.Stop`, which kills the session and clears the hook status, as `aw down` does.
+  - `aw task show`'s printing moved to `showTask` so describe reuses it.
+  - `aw attach`'s argv moved to `attachArgv` (D22).
+- **Failures while getting to green:**
+  1. `TestTasksView` appended T-3 to the fake *after* the snapshot was loaded, so the view never saw it. The fake behaves like the real thing (rule 20); the test forgot the refresh.
+  2. `TestTUIBackendLoad` expected 1 unread mail for builder-1, but assigning two tasks mails the owner twice (K8, cycle 7). This is the same class as cycle 7's fixture guesses: a side effect of a setup command that I wrote myself.
+  3. `TestStackAndPane` expected one capture after resuming follow plus one refresh. Resuming fetches at once, which is the right behaviour, so the test was corrected. The plan only fixed "paused ⇒ no captures".
+- X9 passed on its first green run.
+- **Rule 24 diff reread** found unplanned additions.
+  - Removed: the `:q!` and `:a` aliases, and the `home`/`end` keys.
+  - Kept, with tests added:
+    - j/k/g/G scrolling in text views (they're in the hints);
+    - `?` inside help doesn't stack another help;
+    - opening a message reloads, so D26's read flag shows up at once.
+  - Also unplanned: a stale-hook-status rule in `Load`. It was removed to keep `aw who` and the TUI consistent.
+
+### Refactor and mutation check
+- Renamed the views' key handler, dropped an unused describe parameter and an unused style.
+- Coverage left two gaps worth closing. One was the ANSI reset on truncated coloured pane lines, now tested (`TestPaneColoursAreClosed`). The other was the nested-attach argv (M20 below).
+- Mutation (rule 16), 25 mutants run by script:
+
+| # | mutant | result |
+|---|---|---|
+| M1 | cursor follows index, not key (D25) | caught |
+| M2 | `!` doesn't exclude | caught |
+| M3 | invalid regex accepted | caught |
+| M4, M5 | `enter` confirms / `y` ignored | caught |
+| M6, M6b | D26 always / never marks read | caught |
+| M7 | paused pane still captures | caught |
+| M8 | `esc` pops the root | caught |
+| M9 | box lines not padded | **survived the targeted run** (`TestSizes` only checks max width). The golden test catches it; it was a test-selection slip in the mutation script, not a gap. |
+| M10 | load error replaces the rows | caught |
+| M11 | flash never fades | caught |
+| M12 | orphan not shown as error | caught |
+| M13 | empty prompt sent | caught |
+| M14 | attach error still does something | caught |
+| M15 | `:` pushes instead of resetting (D27) | caught |
+| M16 | restart without stop | caught |
+| M17 | stop keeps hook status | caught |
+| M18 | a closed task counts as current | caught |
+| M19 | mail oldest first | caught |
+| M20 | no `env -u TMUX` inside tmux | **survived, including the E2E.** tmux only refuses a nested attach when the client's terminal is a pane of the *same* server, and X9 runs the TUI on its own server, so X9 can't see this branch. Added a unit assertion that `aw attach` and the backend both use the nested argv when `TMUX` is set. |
+| M21–M24 | watcher flag, `t` filter, per-agent unread, no-owner check | caught |
+
+Totals: 158 top-level tests pass (`-race`). X9 included, the E2E tests are stable over 3 runs, and no tmux servers leaked. `internal/ui` has no function under 60% coverage; the gaps are the real-program paths (the auto-refresh tick, the default `tea.Program`) that only X9 exercises.
+
+### Retro
+**Went well**
+- **Testing the model directly (D20)** made the 16 UI tests run in about 30ms with no terminal. The golden file doubles as a design review: I read it before accepting it, and it looks like the PLAN §7.1 mock.
+- **The backend boundary (D21)** kept the UI free of tmux, git and files. The CLI tests drive the backend against the real store and board with a fake tmux. X9 passed the first time it ran against real tmux.
+- **Rule 25 fit the TUI naturally.** Every cancel path (three cancel keys × two dialogs, `esc` on prompt, empty prompt, invalid filter, attach error) checks the fake's call log, and mutants M4, M5, M13 and M14 were all caught.
+
+**Went badly**
+- **Fixture side effects again.** Two of the three green failures came from setup actions whose effects I didn't think through: a fake changed without the refresh the real thing needs, and assign mails I wrote myself in cycle 7. Rule 23 lists *names and requirements*, but not *what the setup commands do*.
+- **An E2E test can be blind to environment-dependent branches (M20).** I assumed X9 covered the nested attach because the TUI runs inside tmux. It doesn't, because the check depends on *which* server the terminal belongs to.
+- **A red test panicked.** It indexed a slice instead of asserting its length.
+
+### Changes for the next cycles
+28. **Fixture notes include what setup commands do**, not just what they need: mails sent, timestamps bumped, states moved. When a test changes a fake's data, it triggers the refresh the real system would need.
+29. **List each environment-dependent branch** (env vars such as `TMUX`, TTY or no TTY, which server or user) **with the test that covers it.** An E2E test running in a different environment doesn't count.
+30. **Red-phase helpers assert before indexing** (`one(...)`, not `xs[0]`), so every red failure is an assertion with a message, never a panic.
+
+### Known limitations (backlog)
+- **Cycle 10 (TUI v1 completion):**
+  - compose (`m`) and reply (`R`) as a modal form;
+  - task actions (`a` assign, `b` block/unblock, `D` branch diff);
+  - `:` completion (tab);
+  - pane search and wrap.
+- **TUI v2 (PLAN 3b):**
+  - sort keys, number-key scopes, marking (`space`), skins and `[ui]` config (`refresh_ms`, favourites);
+  - the `:threads`/`:log`/`:groups`/`:nudges`/`:personas`/`:team` views;
+  - flashing rows that changed;
+  - RESTARTS/AGE columns from the watcher state;
+  - writes violations in the header.
+- `display-popup` attach inside tmux (D22).
+- Carried over:
+  - qa worktree fast-forward after merges;
+  - CI after merge;
+  - `scripts/demo.sh`;
+  - `aw personas upgrade`;
+  - heuristic idle detection;
+  - a watcher alert for tasks that stop moving;
+  - an opt-in real-`claude` E2E test;
+  - a control socket.

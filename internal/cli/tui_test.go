@@ -1,0 +1,223 @@
+package cli
+
+import (
+	"bytes"
+	"reflect"
+	"strings"
+	"testing"
+
+	"agent-watch/internal/tmux"
+	"agent-watch/internal/ui"
+)
+
+func (e *env) backend(as string) *tuiBackend {
+	e.t.Helper()
+	var out, errb bytes.Buffer
+	b, err := newTUIBackend(e.deps(as, &out, &errb, ""))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return b
+}
+
+func load(t *testing.T, b *tuiBackend) ui.Snapshot {
+	t.Helper()
+	s, err := b.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func agentRow(t *testing.T, s ui.Snapshot, name string) ui.AgentRow {
+	t.Helper()
+	for _, a := range s.Agents {
+		if a.Name == name {
+			return a
+		}
+	}
+	t.Fatalf("no agent %s in %+v", name, s.Agents)
+	return ui.AgentRow{}
+}
+
+// one is the single message in box.
+func one(t *testing.T, s ui.Snapshot, box string) ui.MailRow {
+	t.Helper()
+	ms := mailIn(t, s, box)
+	if len(ms) != 1 {
+		t.Fatalf("%s has %d messages, want 1", box, len(ms))
+	}
+	return ms[0]
+}
+
+func mailIn(t *testing.T, s ui.Snapshot, box string) []ui.MailRow {
+	var out []ui.MailRow
+	for _, m := range s.Mail {
+		if m.Box == box {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// C1
+func TestTUIBackendLoad(t *testing.T) {
+	e := initialised(t)
+	e.tmux.Sessions[tmux.SessionName("reviewer")] = &tmux.Session{Name: tmux.SessionName("reviewer")}
+	e.tmux.Sessions[tmux.SessionName("builder-2")] = &tmux.Session{Name: tmux.SessionName("builder-2"), Dead: true, ExitStatus: 1}
+	e.run("reviewer", "status", "busy")
+	e.run("", "task", "new", "-s", "Login")
+	e.run("", "task", "new", "-s", "Other")
+	e.run("", "task", "assign", "T-2", "builder-1")
+	e.run("", "task", "assign", "T-1", "builder-1") // most recently updated: T-1
+	e.run("", "task", "close", "T-2")
+	e.run("reviewer", "mail", "send", "human", "-s", "Question", "-m", "x")
+	e.run("", "mail", "send", "orchestrator", "-s", "Plan", "-m", "y")
+
+	s := load(t, e.backend(""))
+	if s.Project == "" || s.WatcherUp {
+		t.Fatalf("project %q watcher %v", s.Project, s.WatcherUp)
+	}
+	if r := agentRow(t, s, "reviewer"); r.State != "running" || r.Status != "busy" || r.Persona != "reviewer" || r.Model == "" {
+		t.Fatalf("reviewer row %+v", r)
+	}
+	if r := agentRow(t, s, "builder-2"); r.State != "exited" || r.ExitStatus != 1 {
+		t.Fatalf("builder-2 row %+v", r)
+	}
+	if r := agentRow(t, s, "builder-1"); r.State != "stopped" || r.Task != "T-1" || r.Unread != 2 {
+		t.Fatalf("builder-1 row %+v (two unread assign mails; T-2 is closed)", r)
+	}
+	if len(s.Tasks) != 2 {
+		t.Fatalf("tasks %d", len(s.Tasks))
+	}
+	if h := mailIn(t, s, "human"); len(h) != 1 || h[0].From != "reviewer" || h[0].Seen || h[0].Subject != "Question" {
+		t.Fatalf("human mail %+v", h)
+	}
+	if o := mailIn(t, s, "orchestrator"); len(o) != 1 || o[0].Subject != "Plan" {
+		t.Fatalf("orchestrator mail %+v", o)
+	}
+	e.tmux.Sessions[tmux.WatcherSession] = &tmux.Session{Name: tmux.WatcherSession}
+	if s := load(t, e.backend("")); !s.WatcherUp {
+		t.Fatal("watcher session not seen")
+	}
+}
+
+// C2: actions on a main-checkout agent (no git needed, rule 23).
+func TestTUIBackendActions(t *testing.T) {
+	e := initialised(t)
+	b := e.backend("")
+	if err := b.Prompt("devops", "hi"); err == nil || !strings.Contains(err.Error(), "not running") {
+		t.Fatalf("prompt to stopped agent: %v", err)
+	}
+	if err := b.Kill("devops"); err == nil || !strings.Contains(err.Error(), "not running") {
+		t.Fatalf("kill stopped agent: %v", err)
+	}
+	if len(e.tmux.Sent)+len(e.tmux.Killed) != 0 {
+		t.Fatalf("refused actions did something: sent %v killed %v", e.tmux.Sent, e.tmux.Killed)
+	}
+
+	if err := b.Restart("devops"); err != nil || len(e.tmux.Created) != 1 {
+		t.Fatalf("restart of a stopped agent should start it: %v (created %d)", err, len(e.tmux.Created))
+	}
+	if err := b.Prompt("devops", "hi"); err != nil || !reflect.DeepEqual(e.tmux.Sent["aw-devops"], []string{"hi"}) {
+		t.Fatalf("prompt: %v %v", err, e.tmux.Sent)
+	}
+	e.tmux.Screens["aw-devops"] = "$ ls"
+	if out, err := b.Capture("devops", 10); err != nil || out != "$ ls" {
+		t.Fatalf("capture %q %v", out, err)
+	}
+	if err := b.Restart("devops"); err != nil || len(e.tmux.Created) != 2 || len(e.tmux.Killed) != 1 {
+		t.Fatalf("restart: %v created %d killed %v", err, len(e.tmux.Created), e.tmux.Killed)
+	}
+
+	e.run("devops", "status", "busy")
+	if err := b.Kill("devops"); err != nil || e.tmux.HasSession("aw-devops") {
+		t.Fatalf("kill: %v", err)
+	}
+	if r := agentRow(t, load(t, b), "devops"); r.State != "stopped" || r.Status != "" {
+		t.Fatalf("after kill: %+v (hook status should be cleared)", r)
+	}
+
+	// D22: the same argv as aw attach.
+	e.run("", "attach", "qa")
+	cmd, err := b.Attach("qa")
+	if err != nil || !reflect.DeepEqual(cmd.Args, e.execd[0]) {
+		t.Fatalf("attach argv %v, aw attach %v (%v)", cmd, e.execd, err)
+	}
+	// Inside tmux both use the nested form (M20: the E2E can't see this, because tmux only
+	// refuses an attach from one of the same server's own panes).
+	e.vars["TMUX"] = "/tmp/tmux-1000/default,1,0"
+	e.run("", "attach", "qa")
+	cmd, err = e.backend("").Attach("qa")
+	if err != nil || !reflect.DeepEqual(cmd.Args, e.execd[1]) || strings.Join(cmd.Args[:3], " ") != "env -u TMUX" {
+		t.Fatalf("nested attach argv %v, aw attach %v (%v)", cmd, e.execd, err)
+	}
+	delete(e.vars, "TMUX")
+	if _, err := b.Attach("ghost"); err == nil || !strings.Contains(err.Error(), "ghost") {
+		t.Fatalf("attach ghost: %v", err)
+	}
+}
+
+// C2: D26 and describe.
+func TestTUIBackendOpenAndDescribe(t *testing.T) {
+	e := initialised(t)
+	e.run("", "task", "new", "-s", "Login")
+	e.run("", "task", "assign", "T-1", "builder-1")
+	e.run("reviewer", "mail", "send", "human", "-s", "Question", "-m", "is it email-only?")
+	b := e.backend("")
+	s := load(t, b)
+	h, bl := one(t, s, "human"), one(t, s, "builder-1")
+
+	if txt, err := b.Open("builder-1", bl.ID); err != nil || !strings.Contains(txt, "Subject: T-1: Login") {
+		t.Fatalf("open: %q %v", txt, err)
+	}
+	if txt, err := b.Open("human", h.ID); err != nil || !strings.Contains(txt, "is it email-only?") {
+		t.Fatalf("open: %q %v", txt, err)
+	}
+	s = load(t, b)
+	if one(t, s, "builder-1").Seen {
+		t.Fatal("D26: opening an agent's mail must not mark it read")
+	}
+	if !one(t, s, "human").Seen {
+		t.Fatal("D26: opening the human's mail marks it read")
+	}
+
+	if txt, err := b.Describe("task", "T-1"); err != nil || txt != e.run("", "task", "show", "T-1") {
+		t.Fatalf("describe task should match aw task show:\n%s\n%v", txt, err)
+	}
+	txt, err := b.Describe("agent", "builder-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Name: builder-1", "Persona: builder", "Model: ", "Workspace: worktree", "Capabilities: ", "State: stopped", "Mail: 1 (1 unread)", "Tasks: T-1"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("describe agent missing %q:\n%s", want, txt)
+		}
+	}
+	txt, err = b.Describe("mail", "human/"+h.ID)
+	if err != nil || !strings.Contains(txt, "Path: ") || !strings.Contains(txt, "/.aw/mail/human/") || !strings.Contains(txt, "Subject: Question") {
+		t.Fatalf("describe mail:\n%s\n%v", txt, err)
+	}
+	for _, bad := range [][2]string{{"agent", "ghost"}, {"task", "T-9"}, {"mail", "human/nope"}, {"mail", "nobox"}, {"pod", "x"}} {
+		if _, err := b.Describe(bad[0], bad[1]); err == nil {
+			t.Errorf("describe %v: no error", bad)
+		}
+	}
+}
+
+// C3
+func TestTUICommand(t *testing.T) {
+	e := newEnv(t)
+	e.fails("", "aw init", "tui")
+	if len(e.tuis) != 0 {
+		t.Fatal("tui started outside a project")
+	}
+	e.run("", "init")
+	e.run("", "tui")
+	if len(e.tuis) != 1 {
+		t.Fatalf("RunTUI called %d times", len(e.tuis))
+	}
+	if _, ok := e.tuis[0].(*ui.App); !ok {
+		t.Fatalf("model is %T", e.tuis[0])
+	}
+}

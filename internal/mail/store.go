@@ -51,6 +51,9 @@ type Entry struct {
 	sentAt  time.Time // nanosecond send time from the file name (Date has second precision)
 }
 
+// Path is the message's file.
+func (e Entry) Path() string { return e.path }
+
 func (s *Store) now() time.Time {
 	if s.Now != nil {
 		return s.Now()

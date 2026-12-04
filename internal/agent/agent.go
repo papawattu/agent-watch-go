@@ -347,6 +347,19 @@ func (m *Manager) HookStatus(name string) string {
 	return strings.TrimSpace(string(b))
 }
 
+// Stop kills one agent's session, alive or exited, and clears its hook status.
+func (m *Manager) Stop(name string) error {
+	s := tmux.SessionName(name)
+	if !m.Tmux.HasSession(s) {
+		return fmt.Errorf("agent %s is not running", name)
+	}
+	if err := m.Tmux.Kill(s); err != nil {
+		return err
+	}
+	m.clearHookStatus(name)
+	return nil
+}
+
 func (m *Manager) clearHookStatus(name string) {
 	os.Remove(m.statusFile(name))
 }

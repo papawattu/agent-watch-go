@@ -1,0 +1,20 @@
+ Project: acme                <enter> Pane     <ctrl-d> Kill      <:> Command              ┌─┐┬ ┬   
+ Team:    3 (1 busy)          <s>     Attach   <d>      Describe  <?> Help                 ├─┤│││   
+ Tasks:   2 (1 in review)     <p>     Prompt   <t>      Tasks                              ┴ ┴└┴┘   
+ Unread:  1   watcher: ok     <r>     Restart  </>      Filter                             test     
+┌───────────────────────────────────────── Agents(all)[3] ─────────────────────────────────────────┐
+│ NAME       PERSONA   STATE      STATUS  TASK  MODEL       UNREAD  ACTIVE                         │
+│ builder-1  builder   running    busy    T-1   sonnet-5-5  0       2s                             │
+│ builder-2  builder   exited(1)  -       -     sonnet-5-5  1       5m                             │
+│ reviewer   reviewer  running    idle    -     opus-5-5    0       4m                             │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+ <agents>                                                                                           
