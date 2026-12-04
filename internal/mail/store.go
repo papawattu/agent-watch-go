@@ -36,6 +36,9 @@ type Store struct {
 	Policy func(from, to string) error
 	// RateLimit is the most messages one sender may send per minute (0 = unlimited; human exempt).
 	RateLimit int
+	// Guard, if set, is called with the final message (ID and Date assigned) and must call
+	// deliver to deliver it. Returning an error without calling deliver refuses the send.
+	Guard func(m *Message, deliver func() error) error
 }
 
 // Entry is a stored message plus its Maildir state.
@@ -83,6 +86,9 @@ func (s *Store) send(in *Message, isReply bool) (*Message, error) {
 	if err := validBox(in.From); err != nil {
 		return nil, fmt.Errorf("from: %w", err)
 	}
+	if err := ValidKind(in.Kind); err != nil {
+		return nil, err
+	}
 	m := *in
 	var err error
 	if m.To, err = s.Directory.Resolve(m.From, m.To); err != nil {
@@ -113,12 +119,20 @@ func (s *Store) send(in *Message, isReply bool) (*Message, error) {
 		return nil, err
 	}
 	name := fmt.Sprintf("%d.%s", m.Date.UnixNano(), m.ID)
-	for _, box := range append(append([]string{}, m.To...), m.Cc...) {
-		if err := s.deliver(box, "new", name, raw); err != nil {
-			return nil, err
+	deliver := func() error {
+		for _, box := range append(append([]string{}, m.To...), m.Cc...) {
+			if err := s.deliver(box, "new", name, raw); err != nil {
+				return err
+			}
 		}
+		return s.deliver(m.From, "sent", name, raw)
 	}
-	if err := s.deliver(m.From, "sent", name, raw); err != nil {
+	if s.Guard != nil {
+		err = s.Guard(&m, deliver)
+	} else {
+		err = deliver()
+	}
+	if err != nil {
 		return nil, err
 	}
 	return &m, nil

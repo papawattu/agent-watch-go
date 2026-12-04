@@ -13,6 +13,10 @@ aw peek builder-1     # print the last lines of its screen
 aw prompt builder-1 "run the tests"   # type a line into its session
 aw mail send orchestrator -s "New feature" -m "..."   # you are 'human'
 aw mail inbox
+aw task new -s "Login form" -m "Acceptance: ..."   # tasks live in .aw/tasks/T-<n>.md
+aw task assign T-1 builder-1 --reviewer reviewer   # also mails builder-1
+aw task list         # or: aw task show T-1, aw task mine (as an agent)
+                     # agents move tasks by mail: aw mail send reviewer --kind review-request --task T-1
 aw watch --once       # one watcher pass: restart crashed agents, nudge idle ones about mail
 aw down               # stop the team and the watcher
 ```

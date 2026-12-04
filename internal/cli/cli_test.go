@@ -148,6 +148,7 @@ func TestUpDown(t *testing.T) {
 // E1
 func TestMailFlow(t *testing.T) {
 	e := initialised(t)
+	e.run("", "task", "new", "-s", "Build it") // D5: --task must name an existing task
 	out := e.run("orchestrator", "mail", "send", "builder-1", "-s", "Do T-1", "--kind", "task", "--task", "T-1", "-m", "Please build it.")
 	if !strings.Contains(out, "builder-1") {
 		t.Fatalf("send output: %s", out)
@@ -187,13 +188,14 @@ func TestMailBodyFromStdin(t *testing.T) {
 // E3
 func TestJSONOutput(t *testing.T) {
 	e := initialised(t)
-	e.run("qa", "mail", "send", "orchestrator", "-s", "hi", "--kind", "bug", "--task", "T-9", "-m", "x")
+	e.run("", "task", "new", "-s", "Something") // D5
+	e.run("qa", "mail", "send", "orchestrator", "-s", "hi", "--kind", "bug", "--task", "T-1", "-m", "x")
 	var inbox []map[string]any
 	if err := json.Unmarshal([]byte(e.run("orchestrator", "mail", "inbox", "--json")), &inbox); err != nil {
 		t.Fatal(err)
 	}
 	if len(inbox) != 1 || inbox[0]["from"] != "qa" || inbox[0]["subject"] != "hi" || inbox[0]["kind"] != "bug" ||
-		inbox[0]["task"] != "T-9" || inbox[0]["seen"] != false || inbox[0]["id"] == "" {
+		inbox[0]["task"] != "T-1" || inbox[0]["seen"] != false || inbox[0]["id"] == "" {
 		t.Fatalf("inbox json: %v", inbox)
 	}
 	var who []map[string]any

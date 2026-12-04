@@ -80,6 +80,23 @@ func newProject(t *testing.T, agents ...string) *project {
 	return p
 }
 
+// gitRepo makes the project dir a git repo with one commit, for worktree personas.
+// Identity is passed with -c so no git config is read or written (rule 18).
+func (p *project) gitRepo() {
+	p.t.Helper()
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"-c", "user.name=e2e", "-c", "user.email=e2e@invalid", "commit", "-q", "--allow-empty", "-m", "init"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = p.dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			p.t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+}
+
 // aw runs the binary in the project dir as agent `as` ("" = human).
 func (p *project) aw(as string, args ...string) (string, error) {
 	cmd := exec.Command(awBin, args...)
@@ -167,6 +184,7 @@ func TestE2EMailFlowFromInsideSessions(t *testing.T) {
 	e2e(t)
 	p := newProject(t, "orchestrator", "architect")
 	p.must("up", "--no-watch")
+	p.must("task", "new", "-s", "Login") // D5: --task must name an existing task
 
 	p.inPane("orchestrator", "aw status busy && aw mail send architect -s 'Design T-1' --kind design --task T-1 -m 'Need an ADR' && echo SENT-$((40+2))", "SENT-42")
 	w := p.who()
@@ -273,4 +291,27 @@ func TestE2EWatcherRestartsCrashedAgent(t *testing.T) {
 		t.Fatalf("second pass should restart: %s", out)
 	}
 	p.inPane("architect", `echo "A=$AW_AGENT W=$(aw who --json | head -c 1)Z"`, "A=architect W=[Z")
+}
+
+// X7: a task moves through review by mail sent from inside the agents' sessions.
+func TestE2ETaskMovesByMail(t *testing.T) {
+	e2e(t)
+	p := newProject(t, "orchestrator", "builder", "reviewer")
+	p.gitRepo()
+	p.must("up", "--no-watch")
+	p.must("task", "new", "-s", "Login form")
+	p.mustAs("orchestrator", "task", "assign", "T-1", "builder", "--reviewer", "reviewer")
+
+	p.inPane("builder", "aw task start T-1 && aw mail send reviewer -s 'Review T-1' --kind review-request --task T-1 -m 'branch aw/builder/T-1' && echo RR-$((40+2))", "RR-42")
+	p.inPane("reviewer", "aw mail reply latest --kind approved -m LGTM && echo AP-$((40+2))", "AP-42")
+	out := p.inPane("reviewer", "aw task show T-1 | grep '^State:' | sed 's/^/SEEN-/'", "SEEN-State:")
+	if !strings.Contains(out, "SEEN-State: approved") {
+		t.Fatalf("reviewer sees:\n%s", out)
+	}
+	// A refused send is visible to the agent as an error, and nothing is delivered.
+	before := p.who()["reviewer"].Unread
+	p.inPane("builder", "aw mail send reviewer -s again --kind review-request --task T-1 -m x || echo REFUSED-$((40+2))", "REFUSED-42")
+	if n := p.who()["reviewer"].Unread; n != before {
+		t.Fatalf("reviewer unread went from %d to %d after a refused send", before, n)
+	}
 }

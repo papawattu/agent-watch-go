@@ -1,0 +1,378 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"agent-watch/internal/mail"
+	"agent-watch/internal/task"
+)
+
+// taskGuard makes mail about a task move it (or be refused) atomically with delivery.
+func taskGuard(b *task.Board) func(*mail.Message, func() error) error {
+	return func(m *mail.Message, deliver func() error) error {
+		if m.Task == "" {
+			return deliver()
+		}
+		if err := b.OnMail(m.From, m.Task, m.Kind, m.Subject, deliver); err != nil {
+			return fmt.Errorf("not sent: %w", err)
+		}
+		return nil
+	}
+}
+
+func taskCmd(d Deps) *cobra.Command {
+	c := &cobra.Command{Use: "task", Short: "Create, assign and track tasks"}
+	c.AddCommand(taskNewCmd(d), taskReportCmd(d), taskListCmd(d), taskMineCmd(d), taskShowCmd(d),
+		taskAssignCmd(d), taskStartCmd(d), taskBlockCmd(d), taskUnblockCmd(d), taskCloseCmd(d))
+	return c
+}
+
+// caller loads the project and returns who is running the command.
+func (d Deps) caller() (*project, string, error) {
+	p, err := d.load()
+	if err != nil {
+		return nil, "", err
+	}
+	me, err := d.me(p)
+	return p, me, err
+}
+
+// require checks that me may use capability. The human may do everything.
+func require(p *project, me, capability string) error {
+	if me == mail.Human {
+		return nil
+	}
+	a, _ := p.Config.Agent(me)
+	if a.Persona.Has(capability) {
+		return nil
+	}
+	return fmt.Errorf("%s (%s) doesn't have the %s capability", me, a.Persona.Name, capability)
+}
+
+// managed is a task.manage command on one task.
+func managed(d Deps, use, short string, run func(p *project, me string, args []string) (string, error)) *cobra.Command {
+	return &cobra.Command{
+		Use: use, Short: short, Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			p, me, err := d.caller()
+			if err != nil {
+				return err
+			}
+			if err := require(p, me, "task.manage"); err != nil {
+				return err
+			}
+			out, err := run(p, me, args)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), out)
+			return nil
+		},
+	}
+}
+
+func taskNewCmd(d Deps) *cobra.Command {
+	var title, msg, spec string
+	c := &cobra.Command{
+		Use: "new", Short: "Create a task (task.manage)", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			p, me, err := d.caller()
+			if err != nil {
+				return err
+			}
+			if err := require(p, me, "task.manage"); err != nil {
+				return err
+			}
+			t, err := p.Tasks.New(me, task.Task{Title: title, Spec: spec, Body: msg})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "created %s: %s\n", t.ID, t.Title)
+			return nil
+		},
+	}
+	c.Flags().StringVarP(&title, "subject", "s", "", "title (one line)")
+	c.Flags().StringVarP(&msg, "message", "m", "", "description and acceptance criteria")
+	c.Flags().StringVar(&spec, "spec", "", "path to the spec")
+	return c
+}
+
+func taskReportCmd(d Deps) *cobra.Command {
+	var title, msg, parent string
+	c := &cobra.Command{
+		Use: "report", Short: "File a bug against a task (task.report)", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			p, me, err := d.caller()
+			if err != nil {
+				return err
+			}
+			if err := require(p, me, "task.report"); err != nil {
+				return err
+			}
+			t, err := p.Tasks.Report(me, parent, task.Task{Title: title, Body: msg})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "created bug %s for %s: %s\n", t.ID, parent, t.Title)
+			return nil
+		},
+	}
+	c.Flags().StringVarP(&title, "subject", "s", "", "title (one line)")
+	c.Flags().StringVarP(&msg, "message", "m", "", "steps to reproduce, expected vs actual, failing test")
+	c.Flags().StringVar(&parent, "for", "", "the task that failed (required)")
+	c.MarkFlagRequired("for")
+	return c
+}
+
+func taskAssignCmd(d Deps) *cobra.Command {
+	var reviewer string
+	c := managed(d, "assign <id> <agent>", "Assign a task and mail its new owner (task.manage)",
+		func(p *project, me string, args []string) (string, error) {
+			if len(args) != 2 {
+				return "", fmt.Errorf("usage: aw task assign <id> <agent>")
+			}
+			id, owner := args[0], args[1]
+			for _, who := range []string{owner, reviewer} {
+				if _, ok := p.Config.Agent(who); who != "" && !ok {
+					return "", fmt.Errorf("%q is not an agent in this project", who)
+				}
+			}
+			t, err := p.Tasks.Assign(me, id, owner, reviewer)
+			if err != nil {
+				return "", err
+			}
+			_, err = p.Store.Send(&mail.Message{From: me, To: []string{owner}, Kind: "task", Task: t.ID,
+				Subject: t.ID + ": " + t.Title, Body: t.Body})
+			if err != nil {
+				return "", fmt.Errorf("assigned %s to %s, but the mail to them failed: %w", t.ID, owner, err)
+			}
+			return fmt.Sprintf("assigned %s to %s (%s), and mailed them", t.ID, owner, t.State), nil
+		})
+	c.Flags().StringVar(&reviewer, "reviewer", "", "reviewer agent")
+	return c
+}
+
+func taskStartCmd(d Deps) *cobra.Command {
+	return &cobra.Command{
+		Use: "start <id>", Short: "Start work on your assigned task", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			p, me, err := d.caller()
+			if err != nil {
+				return err
+			}
+			t, err := p.Tasks.Start(me, args[0])
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s is %s\n", t.ID, t.State)
+			return nil
+		},
+	}
+}
+
+func taskBlockCmd(d Deps) *cobra.Command {
+	var note string
+	c := managed(d, "block <id>", "Mark a task blocked (task.manage; agents send --kind blocked)",
+		func(p *project, me string, args []string) (string, error) {
+			t, err := p.Tasks.Block(me, args[0], note)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%s is blocked (was %s)", t.ID, t.BlockedFrom), nil
+		})
+	c.Flags().StringVarP(&note, "message", "m", "", "why")
+	return c
+}
+
+func taskUnblockCmd(d Deps) *cobra.Command {
+	return managed(d, "unblock <id>", "Return a blocked task to where it was (task.manage)",
+		func(p *project, me string, args []string) (string, error) {
+			t, err := p.Tasks.Unblock(me, args[0])
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%s is %s", t.ID, t.State), nil
+		})
+}
+
+func taskCloseCmd(d Deps) *cobra.Command {
+	var note string
+	c := managed(d, "close <id>", "Close a task without finishing it (task.manage)",
+		func(p *project, me string, args []string) (string, error) {
+			t, err := p.Tasks.Close(me, args[0], note)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%s is closed", t.ID), nil
+		})
+	c.Flags().StringVarP(&note, "message", "m", "", "why")
+	return c
+}
+
+type taskRow struct {
+	ID       string    `json:"id"`
+	Title    string    `json:"title"`
+	Type     string    `json:"type"`
+	State    string    `json:"state"`
+	Owner    string    `json:"owner"`
+	Reviewer string    `json:"reviewer"`
+	Parent   string    `json:"parent,omitempty"`
+	Bugs     []string  `json:"bugs,omitempty"`
+	Updated  time.Time `json:"updated"`
+}
+
+func printTasks(w io.Writer, d Deps, p *project, ts []*task.Task, asJSON bool) error {
+	rows := []taskRow{}
+	for _, t := range ts {
+		rows = append(rows, taskRow{ID: t.ID, Title: t.Title, Type: t.Type, State: t.State, Owner: t.Owner,
+			Reviewer: t.Reviewer, Parent: t.Parent, Bugs: t.Bugs, Updated: t.Updated})
+	}
+	if asJSON {
+		return json.NewEncoder(w).Encode(rows)
+	}
+	if len(rows) == 0 {
+		fmt.Fprintln(w, "no tasks")
+		return nil
+	}
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tTITLE\tTYPE\tSTATE\tOWNER\tREVIEWER\tAGE")
+	for _, r := range rows {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.ID, r.Title, r.Type, r.State,
+			who(p, r.Owner), who(p, r.Reviewer), age(d.Now(), r.Updated))
+	}
+	return tw.Flush()
+}
+
+// who shows an agent name, marking names that are no longer in the config.
+func who(p *project, name string) string {
+	if name == "" {
+		return "-"
+	}
+	if _, ok := p.Config.Agent(name); !ok && name != mail.Human {
+		return name + " (gone)"
+	}
+	return name
+}
+
+func validState(s string) error {
+	for _, x := range task.States {
+		if x == s {
+			return nil
+		}
+	}
+	return fmt.Errorf("unknown state %q (states: %s)", s, strings.Join(task.States, ", "))
+}
+
+func taskListCmd(d Deps) *cobra.Command {
+	var state, owner string
+	var asJSON bool
+	c := &cobra.Command{
+		Use: "list", Short: "List tasks", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if state != "" {
+				if err := validState(state); err != nil {
+					return err
+				}
+			}
+			p, err := d.load()
+			if err != nil {
+				return err
+			}
+			all, err := p.Tasks.List()
+			if err != nil {
+				return err
+			}
+			var out []*task.Task
+			for _, t := range all {
+				if (state == "" || t.State == state) && (owner == "" || t.Owner == owner) {
+					out = append(out, t)
+				}
+			}
+			return printTasks(cmd.OutOrStdout(), d, p, out, asJSON)
+		},
+	}
+	c.Flags().StringVar(&state, "state", "", "only tasks in this state")
+	c.Flags().StringVar(&owner, "owner", "", "only tasks owned by this agent")
+	c.Flags().BoolVar(&asJSON, "json", false, "JSON output")
+	return c
+}
+
+func taskMineCmd(d Deps) *cobra.Command {
+	var asJSON bool
+	c := &cobra.Command{
+		Use: "mine", Short: "List your open tasks", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			p, me, err := d.caller()
+			if err != nil {
+				return err
+			}
+			all, err := p.Tasks.List()
+			if err != nil {
+				return err
+			}
+			var out []*task.Task
+			for _, t := range all {
+				if t.Open() && t.Owner == me {
+					out = append(out, t)
+				}
+			}
+			return printTasks(cmd.OutOrStdout(), d, p, out, asJSON)
+		},
+	}
+	c.Flags().BoolVar(&asJSON, "json", false, "JSON output")
+	return c
+}
+
+func taskShowCmd(d Deps) *cobra.Command {
+	return &cobra.Command{
+		Use: "show <id>", Short: "Show a task with its history", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			p, err := d.load()
+			if err != nil {
+				return err
+			}
+			t, err := p.Tasks.Get(args[0])
+			if err != nil {
+				return err
+			}
+			w := cmd.OutOrStdout()
+			fmt.Fprintf(w, "ID: %s\nTitle: %s\nType: %s\nState: %s\nOwner: %s\nReviewer: %s\n",
+				t.ID, t.Title, t.Type, t.State, who(p, t.Owner), who(p, t.Reviewer))
+			if t.Spec != "" {
+				fmt.Fprintf(w, "Spec: %s\n", t.Spec)
+			}
+			if t.Parent != "" {
+				fmt.Fprintf(w, "Bug for: %s\n", t.Parent)
+			}
+			if len(t.Bugs) > 0 {
+				fmt.Fprintf(w, "Bugs: %s\n", strings.Join(t.Bugs, ", "))
+			}
+			if t.State == task.Blocked {
+				fmt.Fprintf(w, "Blocked from: %s\n", t.BlockedFrom)
+			}
+			if t.Body != "" {
+				fmt.Fprintf(w, "\n%s", t.Body)
+			}
+			fmt.Fprintln(w, "\nHistory:")
+			for _, e := range t.History {
+				move := e.To
+				if e.From != "" && e.From != e.To {
+					move = e.From + " → " + e.To
+				}
+				note := ""
+				if e.Note != "" {
+					note = " (" + e.Note + ")"
+				}
+				fmt.Fprintf(w, "  %s  %-14s %s%s\n", e.At.Format(time.RFC3339), e.By, move, note)
+			}
+			return nil
+		},
+	}
+}

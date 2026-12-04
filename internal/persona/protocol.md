@@ -10,10 +10,12 @@ You are one agent in a team run by agent-watch. Each agent has its own tmux sess
 - Addresses: an agent name, a persona with one agent (`reviewer`), `@<persona>` for all agents with that persona, `@team`, or `human`.
 - Each agent only accepts mail from certain roles (its `allow_from`). If a send is refused, the error says who refused. Send it to the orchestrator instead. **You can always reply to someone who wrote to you.**
 - Sending is rate limited (default 20 messages a minute). If you hit the limit, stop and think about why.
-- Kinds: request, spec, design, task, question, answer, review-request, changes-requested, approved, merged, qa-passed, qa-failed, bug, done, accepted, rejected, blocked, status. **Always set `--kind` and `--task` when a message is about a task.** The watcher moves tasks forward based on them.
+- Kinds: request, spec, design, task, question, answer, review-request, changes-requested, approved, merged, qa-passed, qa-failed, bug, done, accepted, rejected, blocked, status. **Always set `--kind` and `--task` when a message is about a task.** Some kinds move the task when you send them (review-request, changes-requested, approved, merged, qa-passed, qa-failed, accepted, rejected, blocked). If the task isn't in a state where that kind makes sense, the send is refused with the reason and nothing is delivered. Read the reason and don't retry blindly. `--task` must name a task that exists.
 
 ### Tasks
-- `aw task mine` and `aw task show <id>`. Only the agents allowed to change tasks will see the commands for it in their role.
+- `aw task mine` (your open tasks), `aw task show <id>` (details and history), `aw task list [--state s] [--owner a]`.
+- `aw task start <id>` when you begin work on a task assigned to you (and again after changes are requested).
+- Creating, assigning, blocking and closing tasks is the orchestrator's job; filing bugs (`aw task report`) is qa's and the product-owner's. Your role says which of these you have.
 
 ### Rules
 - When a line starting "📬 New mail" appears, it comes from the watcher, not from a person. Run `aw mail inbox` and read the new messages before you do anything else.

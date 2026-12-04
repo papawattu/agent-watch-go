@@ -1,0 +1,525 @@
+// Package task keeps the team's tasks as files and moves them through their states.
+//
+// Tasks live in <Dir>/T-<n>.md: YAML frontmatter followed by the description.
+// Every write takes <Dir>/.lock (flock), so commands and mail never interleave.
+package task
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"gopkg.in/yaml.v3"
+)
+
+// ErrNotFound is returned when a task file doesn't exist.
+var ErrNotFound = errors.New("task not found")
+
+// Task states.
+const (
+	New              = "new"
+	Assigned         = "assigned"
+	InProgress       = "in-progress"
+	InReview         = "in-review"
+	ChangesRequested = "changes-requested"
+	Approved         = "approved"
+	InQA             = "in-qa"
+	QAPassed         = "qa-passed"
+	QAFailed         = "qa-failed"
+	Accepted         = "accepted"
+	Rejected         = "rejected"
+	Blocked          = "blocked"
+	Closed           = "closed"
+)
+
+// States lists every state, in workflow order.
+var States = []string{New, Assigned, InProgress, InReview, ChangesRequested, Approved, InQA,
+	QAPassed, QAFailed, Accepted, Rejected, Blocked, Closed}
+
+// Event is one entry in a task's history.
+type Event struct {
+	At   time.Time `yaml:"at"`
+	By   string    `yaml:"by"`
+	From string    `yaml:"from,omitempty"`
+	To   string    `yaml:"to,omitempty"`
+	Note string    `yaml:"note,omitempty"`
+}
+
+// Task is one task file.
+type Task struct {
+	ID          string    `yaml:"id"`
+	Title       string    `yaml:"title"`
+	Type        string    `yaml:"type"` // task | bug
+	State       string    `yaml:"state"`
+	Owner       string    `yaml:"owner,omitempty"`
+	Reviewer    string    `yaml:"reviewer,omitempty"`
+	Spec        string    `yaml:"spec,omitempty"`
+	Parent      string    `yaml:"parent,omitempty"` // bugs: the task that failed QA
+	Bugs        []string  `yaml:"bugs,omitempty"`
+	BlockedFrom string    `yaml:"blocked_from,omitempty"`
+	Created     time.Time `yaml:"created"`
+	Updated     time.Time `yaml:"updated"`
+	History     []Event   `yaml:"history"`
+	Body        string    `yaml:"-"`
+}
+
+// Human is the operator, who may act on any task.
+const Human = "human"
+
+var terminal = map[string]bool{Accepted: true, Rejected: true, Closed: true}
+
+// Open reports whether the task can still change state.
+func (t *Task) Open() bool { return !terminal[t.State] }
+
+// resolved reports whether a bug no longer stands in the way of its parent:
+// it has been merged (or got further), or was closed or rejected.
+func resolved(state string) bool {
+	switch state {
+	case InQA, QAPassed, QAFailed, Accepted, Rejected, Closed:
+		return true
+	}
+	return false
+}
+
+var idRE = regexp.MustCompile(`^T-[1-9][0-9]{0,8}$`)
+
+// ValidID checks that id has the form T-<n>.
+func ValidID(id string) error {
+	if !idRE.MatchString(id) {
+		return fmt.Errorf("task id %q: want T-<n>, e.g. T-7", id)
+	}
+	return nil
+}
+
+// ValidTitle checks that a title is one non-empty line of at most 120 runes.
+func ValidTitle(title string) error {
+	switch {
+	case strings.TrimSpace(title) == "":
+		return errors.New("task title is empty")
+	case strings.ContainsAny(title, "\r\n"):
+		return errors.New("task title must be one line")
+	case utf8.RuneCountInString(title) > 120:
+		return fmt.Errorf("task title is %d characters, the limit is 120", utf8.RuneCountInString(title))
+	}
+	return nil
+}
+
+type move struct {
+	from []string
+	to   string
+}
+
+// moves is the transition table: which kinds move a task, from where, to where.
+var moves = map[string]move{
+	"review-request":    {[]string{Assigned, InProgress, ChangesRequested}, InReview},
+	"changes-requested": {[]string{InReview}, ChangesRequested},
+	"approved":          {[]string{InReview}, Approved},
+	"merged":            {[]string{Approved}, InQA},
+	"qa-passed":         {[]string{InQA}, QAPassed},
+	"qa-failed":         {[]string{InQA}, QAFailed},
+	"accepted":          {[]string{QAPassed}, Accepted},
+	"rejected":          {[]string{QAPassed}, Rejected},
+	"blocked":           {[]string{New, Assigned, InProgress, InReview, ChangesRequested, Approved, InQA, QAPassed, QAFailed}, Blocked},
+}
+
+// Next returns the state a message of kind moves a task in state to.
+// moves is false for kinds that don't change state. A refused move returns an error saying why.
+func Next(state, kind string) (to string, moved bool, err error) {
+	m, ok := moves[kind]
+	if !ok {
+		return state, false, nil
+	}
+	if terminal[state] {
+		return "", false, fmt.Errorf("can't send %s: the task is %s (finished)", kind, state)
+	}
+	for _, f := range m.from {
+		if f == state {
+			return m.to, true, nil
+		}
+	}
+	return "", false, fmt.Errorf("%s is not allowed while the task is %s (only from %s)", kind, state, strings.Join(m.from, ", "))
+}
+
+// Board is the set of tasks in Dir.
+type Board struct {
+	Dir string
+	Now func() time.Time
+}
+
+func (b *Board) now() time.Time {
+	if b.Now != nil {
+		return b.Now()
+	}
+	return time.Now()
+}
+
+// lock takes the board's exclusive lock; call the returned func to release it.
+func (b *Board) lock() (func(), error) {
+	if err := os.MkdirAll(b.Dir, 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(b.Dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
+}
+
+func (b *Board) path(id string) string { return filepath.Join(b.Dir, id+".md") }
+
+func num(id string) int {
+	n, _ := strconv.Atoi(strings.TrimPrefix(id, "T-"))
+	return n
+}
+
+// nextID reads and bumps the counter. IDs are never reused: the counter is at least
+// one more than the highest existing task, even if .next is lost. Call with the lock held.
+func (b *Board) nextID() (string, error) {
+	counter := filepath.Join(b.Dir, ".next")
+	n := 1
+	if raw, err := os.ReadFile(counter); err == nil {
+		if v, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && v > n {
+			n = v
+		}
+	}
+	ids, err := b.ids()
+	if err != nil {
+		return "", err
+	}
+	if len(ids) > 0 && num(ids[len(ids)-1]) >= n {
+		n = num(ids[len(ids)-1]) + 1
+	}
+	if err := writeAtomic(counter, []byte(strconv.Itoa(n+1)+"\n")); err != nil {
+		return "", err
+	}
+	return "T-" + strconv.Itoa(n), nil
+}
+
+// ids lists the task IDs that have files, in number order. Other files are ignored.
+func (b *Board) ids() ([]string, error) {
+	ents, err := os.ReadDir(b.Dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range ents {
+		id, ok := strings.CutSuffix(e.Name(), ".md")
+		if ok && ValidID(id) == nil {
+			out = append(out, id)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return num(out[i]) < num(out[j]) })
+	return out, nil
+}
+
+func (b *Board) read(id string) (*Task, error) {
+	if err := ValidID(id); err != nil {
+		return nil, err
+	}
+	p := b.path(id)
+	raw, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("task %q: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return nil, err
+	}
+	t, err := parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	return t, nil
+}
+
+func parse(raw []byte) (*Task, error) {
+	rest, ok := bytes.CutPrefix(raw, []byte("---\n"))
+	if !ok {
+		return nil, errors.New("missing frontmatter")
+	}
+	front, body, ok := bytes.Cut(rest, []byte("\n---\n"))
+	if !ok {
+		return nil, errors.New("unterminated frontmatter")
+	}
+	var t Task
+	if err := yaml.Unmarshal(front, &t); err != nil {
+		return nil, err
+	}
+	if t.ID == "" || t.State == "" {
+		return nil, errors.New("frontmatter needs id and state")
+	}
+	t.Body = string(body)
+	return &t, nil
+}
+
+func (b *Board) write(t *Task) error {
+	front, err := yaml.Marshal(t)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	buf.WriteString("---\n")
+	buf.Write(front)
+	buf.WriteString("---\n")
+	buf.WriteString(t.Body)
+	return writeAtomic(b.path(t.ID), buf.Bytes())
+}
+
+func writeAtomic(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// record appends a history event and moves the task to `to` (which may equal its state).
+func (b *Board) record(t *Task, by, to, note string) {
+	now := b.now()
+	t.History = append(t.History, Event{At: now, By: by, From: t.State, To: to, Note: note})
+	t.State, t.Updated = to, now
+}
+
+// New creates a task in state new and assigns its ID.
+func (b *Board) New(by string, t Task) (*Task, error) {
+	unlock, err := b.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return b.create(by, t)
+}
+
+func (b *Board) create(by string, t Task) (*Task, error) {
+	if err := ValidTitle(t.Title); err != nil {
+		return nil, err
+	}
+	id, err := b.nextID()
+	if err != nil {
+		return nil, err
+	}
+	k := Task{ID: id, Title: t.Title, Type: "task", Spec: t.Spec, Body: t.Body, Created: b.now()}
+	k.Updated = k.Created
+	k.History = []Event{{At: k.Created, By: by, To: New}}
+	k.State = New
+	if k.Body != "" && !strings.HasSuffix(k.Body, "\n") {
+		k.Body += "\n"
+	}
+	return &k, b.write(&k)
+}
+
+// Report files a bug against parent.
+func (b *Board) Report(by, parent string, t Task) (*Task, error) {
+	unlock, err := b.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	p, err := b.read(parent)
+	if err != nil {
+		return nil, err
+	}
+	if err := ValidTitle(t.Title); err != nil {
+		return nil, err
+	}
+	bug, err := b.create(by, t)
+	if err != nil {
+		return nil, err
+	}
+	bug.Type, bug.Parent = "bug", p.ID
+	if err := b.write(bug); err != nil {
+		return nil, err
+	}
+	p.Bugs = append(p.Bugs, bug.ID)
+	p.Updated = b.now()
+	return bug, b.write(p)
+}
+
+// Get reads one task.
+func (b *Board) Get(id string) (*Task, error) { return b.read(id) }
+
+// List returns every task, ordered by number.
+func (b *Board) List() ([]*Task, error) {
+	ids, err := b.ids()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*Task, 0, len(ids))
+	for _, id := range ids {
+		t, err := b.read(id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// update runs change on task id under the lock and saves the result if change recorded an event.
+// after, if set, runs once change succeeded and before saving; its error cancels the save.
+func (b *Board) update(id string, change func(*Task) error, after func() error) (*Task, error) {
+	unlock, err := b.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	t, err := b.read(id)
+	if err != nil {
+		return nil, err
+	}
+	events := len(t.History)
+	if err := change(t); err != nil {
+		return nil, fmt.Errorf("%s: %w", id, err)
+	}
+	if after != nil {
+		if err := after(); err != nil {
+			return nil, err
+		}
+	}
+	if len(t.History) == events { // nothing changed (a kind that doesn't move tasks)
+		return t, nil
+	}
+	if err := b.write(t); err != nil {
+		return nil, err
+	}
+	return t, b.settleParent(t)
+}
+
+// settleParent returns a bug's parent from qa-failed to in-qa once all its bugs are resolved.
+// Call with the lock held.
+func (b *Board) settleParent(bug *Task) error {
+	if bug.Parent == "" || !resolved(bug.State) {
+		return nil
+	}
+	p, err := b.read(bug.Parent)
+	if err != nil || p.State != QAFailed {
+		return err
+	}
+	for _, id := range p.Bugs {
+		other := bug
+		if id != bug.ID {
+			if other, err = b.read(id); err != nil {
+				return err
+			}
+		}
+		if !resolved(other.State) {
+			return nil
+		}
+	}
+	b.record(p, bug.History[len(bug.History)-1].By, InQA, "all bugs resolved (last: "+bug.ID+")")
+	return b.write(p)
+}
+
+func open(t *Task) error {
+	if !t.Open() {
+		return fmt.Errorf("the task is %s (finished)", t.State)
+	}
+	return nil
+}
+
+// Assign sets the owner (and reviewer, if given). A new task becomes assigned.
+func (b *Board) Assign(by, id, owner, reviewer string) (*Task, error) {
+	return b.update(id, func(t *Task) error {
+		if err := open(t); err != nil {
+			return err
+		}
+		to := t.State
+		if to == New {
+			to = Assigned
+		}
+		t.Owner = owner
+		if reviewer != "" {
+			t.Reviewer = reviewer
+		}
+		b.record(t, by, to, "owner "+owner)
+		return nil
+	}, nil)
+}
+
+// Start moves the owner's task to in-progress.
+func (b *Board) Start(by, id string) (*Task, error) {
+	return b.update(id, func(t *Task) error {
+		if t.State != Assigned && t.State != ChangesRequested {
+			return fmt.Errorf("can't start a task that is %s (only from %s, %s)", t.State, Assigned, ChangesRequested)
+		}
+		if by != t.Owner && by != Human {
+			return fmt.Errorf("only the owner (%s) can start it", t.Owner)
+		}
+		b.record(t, by, InProgress, "start")
+		return nil
+	}, nil)
+}
+
+func (b *Board) apply(t *Task, by, kind, note string) error {
+	to, moved, err := Next(t.State, kind)
+	if err != nil || !moved {
+		return err
+	}
+	from := t.State
+	if note == "" {
+		note = kind
+	} else {
+		note = kind + ": " + note
+	}
+	b.record(t, by, to, note)
+	if to == Blocked {
+		t.BlockedFrom = from
+	}
+	return nil
+}
+
+// Block moves a task to blocked, remembering where it was.
+func (b *Board) Block(by, id, note string) (*Task, error) {
+	return b.update(id, func(t *Task) error { return b.apply(t, by, "blocked", note) }, nil)
+}
+
+// Unblock returns a blocked task to the state it was blocked from.
+func (b *Board) Unblock(by, id string) (*Task, error) {
+	return b.update(id, func(t *Task) error {
+		if t.State != Blocked {
+			return fmt.Errorf("the task is not blocked (it is %s)", t.State)
+		}
+		to := t.BlockedFrom
+		if to == "" {
+			to = New
+		}
+		t.BlockedFrom = ""
+		b.record(t, by, to, "unblock")
+		return nil
+	}, nil)
+}
+
+// Close ends an open task without finishing it.
+func (b *Board) Close(by, id, note string) (*Task, error) {
+	return b.update(id, func(t *Task) error {
+		if err := open(t); err != nil {
+			return err
+		}
+		t.BlockedFrom = ""
+		b.record(t, by, Closed, strings.TrimSpace("close "+note))
+		return nil
+	}, nil)
+}
+
+// OnMail checks that a message of kind may be sent about task id, calls deliver,
+// and then saves the state change, all under the task lock.
+// If the check fails, deliver is not called; if deliver fails, nothing is saved.
+func (b *Board) OnMail(by, id, kind, note string, deliver func() error) error {
+	_, err := b.update(id, func(t *Task) error { return b.apply(t, by, kind, note) }, deliver)
+	return err
+}

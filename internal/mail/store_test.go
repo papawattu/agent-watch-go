@@ -361,3 +361,64 @@ func TestOrderWithinOneSecond(t *testing.T) {
 		t.Fatalf("latest = %q, want 19", e.Message.Subject)
 	}
 }
+
+// D6: an unknown kind is refused, naming the kind and listing the valid ones.
+func TestUnknownKindRefused(t *testing.T) {
+	s := newTestStore(t)
+	_, err := s.Send(&Message{From: "qa", To: []string{"builder-1"}, Subject: "x", Kind: "reviw-request"})
+	if err == nil || !strings.Contains(err.Error(), `"reviw-request"`) || !strings.Contains(err.Error(), "review-request") {
+		t.Fatalf("want error naming the bad kind and the valid ones, got %v", err)
+	}
+	if n := len(files(t, filepath.Join(s.Root, "builder-1", "new"))); n != 0 {
+		t.Fatalf("refused message delivered (%d files)", n)
+	}
+	for _, k := range Kinds {
+		if err := ValidKind(k); err != nil {
+			t.Errorf("ValidKind(%q): %v", k, err)
+		}
+	}
+	if err := ValidKind(""); err != nil {
+		t.Errorf("empty kind should be allowed: %v", err)
+	}
+	if len(Kinds) != 18 {
+		t.Errorf("want the 18 kinds from PLAN §5.7, got %d", len(Kinds))
+	}
+}
+
+// D7: the guard sees the final message; refusing delivers nothing anywhere, including sent/.
+func TestGuard(t *testing.T) {
+	s := newTestStore(t)
+	var seen []*Message
+	s.Guard = func(m *Message, deliver func() error) error {
+		seen = append(seen, m)
+		if m.Kind == "approved" {
+			return errors.New("approved is not allowed while T-1 is assigned")
+		}
+		return deliver()
+	}
+	_, err := s.Send(&Message{From: "reviewer", To: []string{"builder-1"}, Subject: "lgtm", Kind: "approved", Task: "T-1"})
+	if err == nil || !strings.Contains(err.Error(), "T-1 is assigned") {
+		t.Fatalf("guard refusal not returned: %v", err)
+	}
+	if len(files(t, filepath.Join(s.Root, "builder-1", "new")))+len(files(t, filepath.Join(s.Root, "reviewer", "sent"))) != 0 {
+		t.Fatal("a refused message left files behind")
+	}
+
+	m := send(t, s, "builder-1", "reviewer", "please review")
+	if len(seen) != 2 || seen[1].ID != m.ID || seen[1].Date.IsZero() {
+		t.Fatalf("guard should see the final message with ID and date: %+v", seen[1])
+	}
+	if n := len(files(t, filepath.Join(s.Root, "reviewer", "new"))); n != 1 {
+		t.Fatalf("allowed message not delivered (%d)", n)
+	}
+
+	// Replies go through the guard too, carrying the original's task.
+	s.Send(&Message{From: "builder-1", To: []string{"reviewer"}, Subject: "rr", Kind: "review-request", Task: "T-1"})
+	_, err = s.Reply("reviewer", "latest", Message{Kind: "approved", Body: "ok\n"})
+	if err == nil || !strings.Contains(err.Error(), "T-1 is assigned") || seen[len(seen)-1].Task != "T-1" {
+		t.Fatalf("reply bypassed the guard: %v", err)
+	}
+	if e, _ := s.Get("reviewer", "latest"); e.Replied {
+		t.Fatal("a refused reply must not mark the original replied")
+	}
+}

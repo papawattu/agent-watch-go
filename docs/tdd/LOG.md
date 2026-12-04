@@ -428,17 +428,120 @@ Didn't go well
 
 ## Cycle 7: tasks + mail kinds (`aw task`, state machine)
 *Plan refined after cycle 6:* task state changes happen **at send time in `aw mail send/reply --kind --task`** (same reasoning as policy: synchronous and visible to the sender), not in the watcher. Rule 21's lifecycle list for this cycle: task files, the `.aw/tasks` counter, and a task whose owner agent is removed from the config.
-- K0 (rule 20) The task ID counter is unique under concurrent `aw task new` (20 goroutines → T-1…T-20, no duplicates).
-- K1 A table test over every (state × kind) pair: the allowed transitions move the state, and disallowed ones are rejected *with a reason* (rule 5).
-- K2 Capabilities: only `task.manage` can run new/assign/close; `task.report` can file bugs; others get an error naming the capability.
-- K3 Lifecycle: bug → qa-failed → bug merged → task returns to `in-qa` → qa-passed → accepted.
-- K4 Two ways: a task updated by both mail kind and `aw task` at the same moment → the last write wins without corrupting the file (concurrency test with `-race`).
-- K5 Hostile: task ids outside `T-<n>`; titles with newlines → rejected.
-- K6 Mail with `--task T-7 --kind review-request` moves T-7 to `in-review`. A kind that isn't allowed in the current state → the send is refused with the reason (and nothing is delivered).
-- K7 The owner of a task removed from the config → `aw task list` shows the owner as `(gone)`, and the orchestrator can reassign.
-- Mutation targets: each transition guard, the capability check, the ID counter lock, the "refused send delivers nothing" path.
+
+### Decisions made while planning (before any tests)
+- **D1 No resting `merged` state.** Nothing would move a task from `merged` to `in-qa`, so it would stall. The `merged` kind moves `approved → in-qa` directly; the history records the merge.
+- **D2 `aw task start <id>`** (owner only) moves `assigned|changes-requested → in-progress`. Without it, `in-progress` could never be reached.
+- **D3 `aw task close`** moves any open task to a new terminal state `closed` (won't do / duplicate). Terminal states: `accepted`, `rejected`, `closed`; they refuse every transition.
+- **D4 `block`/`unblock`.** `blocked` remembers the state it came from; `unblock` (or `aw task unblock`) restores it.
+- **D5 `--task` must name an existing task**, even for kinds that don't move it (question, answer, status, done, ...). A typo'd ID is refused instead of silently starting a thread about nothing. This changes three existing tests (E1, the policy test, X1), which now create the task first.
+- **D6 Unknown kinds are refused** (`--kind reviw-request` would otherwise silently fail to move the task). The kind list lives in `mail`.
+- **D7 The check runs inside the mail store** through a `Store.Guard` hook, so `aw mail reply` (whose task comes from the original message) goes through the same check as `send`. The guard holds the task lock across "check → deliver → save", so a refused send delivers nothing and a failed delivery changes nothing.
+- **D8 `aw task assign` mails the new owner** (`--kind task`, from the assigner) with the title and description, so the orchestrator can't forget to tell the builder. If the assignment works but the mail is refused, the command still fails and says the task was assigned.
+- **D9 One `flock`ed lock file** (`.aw/tasks/.lock`) serialises every task write, including the ID counter. A stale lock *file* is harmless because `flock` is released when the process dies.
+- **D10 Bugs.** `aw task report --for T-7` creates a `type: bug` task with `parent: T-7` and adds it to T-7's `bugs`. Whenever a bug changes state, its parent is checked: a parent in `qa-failed` whose bugs are all *resolved* (merged or later, or closed/rejected) goes back to `in-qa`.
+
+Transition table (kind → allowed from → to):
+
+| kind | from | to |
+|---|---|---|
+| review-request | assigned, in-progress, changes-requested | in-review |
+| changes-requested | in-review | changes-requested |
+| approved | in-review | approved |
+| merged | approved | in-qa |
+| qa-passed | in-qa | qa-passed |
+| qa-failed | in-qa | qa-failed |
+| accepted | qa-passed | accepted |
+| rejected | qa-passed | rejected |
+| blocked | any open state except blocked | blocked |
+| every other kind | any state | (no change) |
+
+### Plan
+- K0 (rule 20) The ID counter is unique under concurrent `New` (20 goroutines → T-1…T-20, no duplicates, no gaps).
+- K1 Table test over every (state × transition kind): allowed pairs give the table's state; disallowed ones are refused with an error naming the kind, the current state and the states it is allowed from (rule 5). Terminal states refuse everything.
+- K2 Capabilities: `new/assign/block/unblock/close` need `task.manage`; `report` needs `task.report`; `start` needs to be the owner. Others get an error naming the capability (or the owner). The human may do everything.
+- K3 Lifecycle: T-1 in-qa → report bug T-2 for T-1 → `qa-failed` → T-2 assigned → … → `merged` → T-1 returns to `in-qa` → `qa-passed` → `accepted`. With two bugs, T-1 only returns when the second is resolved; closing a bug counts as resolving it.
+- K4 Concurrency: 20 goroutines alternately sending `review-request`/`changes-requested` mail and running `Assign` on the same task → the file always parses, the history has one entry per successful change, and the final state is one of the two (`-race`).
+- K5 Hostile: task ids `t-1`, `T-0`, `T-01`, `T-1/../x`, `../T-1`, empty → refused naming the id; titles that are empty, have newlines or are over 120 runes → refused.
+- K6 Mail moves tasks: `--task T-1 --kind review-request` moves T-1 to `in-review`; `reply --kind approved` to that message moves it to `approved` (the task comes from the original). A disallowed kind → the send is refused with the reason and **no file appears** in either the recipient's inbox or the sender's `sent/`. A missing task (D5) and an unknown kind (D6) are refused the same way.
+- K7 An owner removed from the config → `aw task list` shows `(gone)`; the orchestrator can reassign to an existing agent; assigning to a name that isn't an agent is refused.
+- K8 `assign` mails the owner (D8): the owner's inbox has kind `task`, task T-n, the title as subject; the task is `assigned` with the history entry.
+- K9 Lifecycle leftovers (rule 21): a leftover `T-3.md.tmp` and a stale `.lock` file don't break `list` or `new`; a corrupt task file → error naming the file; the counter survives deleting the newest task file (IDs are never reused).
+- K10 CLI views: `aw task list` (table and `--json`, `--state`, `--owner`), `aw task mine` (only the caller's open tasks), `aw task show` (frontmatter fields, description, history).
+- X7 (E2E, rule 10) Real binary, real tmux: human creates and assigns T-1 to builder; inside builder's pane `aw task start T-1 && aw mail send reviewer --kind review-request --task T-1`; inside reviewer's pane `aw mail reply latest --kind approved`; `aw task show T-1` run *inside the reviewer's pane* shows `approved`.
+- Mutation targets (rule 16): each `from` list in the table, the terminal-state guard, the capability check, the owner check in `start`, the counter lock, the "refused send delivers nothing" ordering, the parent-return check, and the existence check (D5).
+
+### Red
+Stubs first (`internal/task` with the full API returning zero values, `mail.Kinds`/`ValidKind`, `Store.Guard`, `aw task` subcommands returning "todo"). `go build` and `go vet` clean. **23 tests failed, all on assertions, no panics:** 11 in `task`, 2 in `mail`, 7 in `cli` (including E1 and E3, now changed by D5), and 2 E2E (X1 by D5, and the new X7).
+
+### Green
+- `task.Board`: one `flock` per operation; `update(id, change, after)` reads, applies the change, calls `after` (delivery), and only then saves. That one function gives D7's ordering for every operation.
+- `Store.Guard` wraps delivery; the CLI wires it to `Board.OnMail`. `reply` was correct without extra work because it already goes through `send`.
+- Three failures during green, **all test or fixture mistakes, not code**:
+  1. `TestGoneOwner` assumed `[team] builder = 1` makes `builder-1`; it makes `builder`. I guessed the fixture instead of checking the expansion code.
+  2. X7 needed a git repo, because builder and reviewer get worktrees. That constraint is in the README, but it wasn't in the plan. I added a `gitRepo()` helper that passes the identity with `-c` and sets `GIT_CONFIG_GLOBAL=/dev/null` (rule 18).
+  3. The "not found" error didn't quote the ID, which K6 asked for. Fixed in the code.
+- **Rule 19 slip, caught before commit:** while writing `aw task mine`, I also listed tasks waiting for the caller's review. That wasn't planned, so I removed it and put it on the backlog.
+
+### Refactor and mutation check
+- `update` now saves only when the history grew, so kinds that don't move tasks (question, answer, ...) no longer rewrite the file.
+- Coverage (rule 3): `cli.taskBlockCmd`/`taskUnblockCmd` were at 20–50%. D4 was only tested at board level. I added `TestBlockCLI` (an agent blocks by `--kind blocked` mail; the orchestrator unblocks and blocks by command) and the malformed-file cases for `parse`. **These passed straight away: they were written after green, so they are coverage tests, not red-first tests.** The remaining functions under 80% (`lock`, `writeAtomic`, `now`) are I/O-error and default-clock branches; I'm leaving them, as rule 3 allows when the reason is written down.
+- Mutation (rule 16), all through `scripts/mutate.sh`: **18 of 18 caught**, the first cycle with no gap.
+
+| # | mutant | caught by |
+|---|---|---|
+| M1 | review-request no longer allowed from changes-requested | TestTransitionTable |
+| M2 | approved allowed from assigned | TestTransitionTable, TestOnMailOrdering, TestMailMovesTasks |
+| M3 | merged → qa-passed instead of in-qa | TestTransitionTable, TestBugLifecycle, TestBugResolvedBeforeParentFails, TestBugFlowCLI |
+| M4 | blocked not allowed from qa-failed | TestTransitionTable |
+| M5 | terminal-state guard removed | TestTransitionTable |
+| M6 | capability check always passes | TestTaskCapabilities |
+| M7 | `start` owner check removed | TestTaskCapabilities, TestAssignStartBlockClose |
+| M8 | counter lock released before the ID is taken | TestConcurrentNewGivesUniqueIDs (5 of 5 runs) |
+| M9 | deliver before the transition check | TestOnMailOrdering, TestMailMovesTasks, TestE2ETaskMovesByMail |
+| M10 | save even when delivery failed | TestOnMailOrdering |
+| M11 | parent returns when any bug is resolved | TestBugLifecycle |
+| M12 | parent never returns | TestBugLifecycle, TestBugFlowCLI |
+| M13 | `--task` existence not checked (D5) | TestMailMovesTasks, TestBugFlowCLI, TestE2ETaskMovesByMail |
+| M14 | kind validation removed (D6) | TestUnknownKindRefused, TestMailMovesTasks |
+| M15 | unblock goes to new instead of the old state | TestAssignStartBlockClose |
+| M16 | counter ignores existing files | TestLeftovers |
+| M17 | bug not linked to its parent | TestBugLifecycle |
+| M18 | guard not called | TestGuard, TestMailMovesTasks, TestBugFlowCLI, TestE2ETaskMovesByMail |
+
+Totals: 118 tests pass (`-race`), E2E stable over 3 runs, no tmux servers leaked. Coverage: task 88%, cli 86%, mail 88%.
+
+### Retro
+**Went well**
+- **The planning decisions paid off again.** Three things would have been bugs in use: D1 (a `merged` state nothing leaves), D2 (`in-progress` unreachable) and D5 (a typo'd `--task` silently doing nothing). All were found on paper, before any code.
+- **Listing mutation targets in the plan (rule 16) worked.** Every target already had a test aimed at it, so 18/18 were caught on the first run. In cycles 5 and 6 the mutation step found gaps; this time it confirmed the plan.
+- **One choke point.** Putting check → deliver → save inside `Board.update` and calling it from a single mail hook gave the ordering guarantee to send, reply and every command at once. M9, M10 and M18 show the tests pin it down.
+- D5 changed existing behaviour. I grepped for affected tests *while planning* and named them in the plan, so the red run held no surprises.
+
+**Went badly**
+- **Fixture guesses.** Two of the three green failures came from fixtures that didn't match reality (agent naming, git requirement). Both facts were in the code or README, but I didn't look.
+- **A command level was missing from the plan.** D4 was planned only at board level, so the `block`/`unblock` commands had no test until coverage showed it.
+- **Rule 19 needed vigilance.** The unplanned `mine` addition was caught only because I reread the diff before running tests. There's no mechanical check for it.
+
+**Found while reviewing (not caught by any test, because it is a design gap):** kinds are not limited by *who* sends them. devops accepts mail from anyone, so a builder can send `--kind approved --task T-1` to devops and skip review. `allow_from` says who may *talk* to whom, not who may *approve*. This goes first in cycle 8 (R0).
+
+### Changes for the next cycles
+22. **Plan each user-facing command where the user calls it.** Every planned behaviour that has a CLI command gets at least one CLI-level case, not only a package-level one.
+23. **Check fixtures against the code while planning.** For each test, write down what its fixture relies on (agent names from team expansion, a git repo for worktree personas, default allow_from) and check it in the code or docs before red.
+24. **Re-read your own diff for unplanned behaviour before the green run** (rule 19's check), and write down anything you removed so it reaches the backlog.
+
+### Known limitations (backlog)
+- **Kind permissions** (who may send approved/merged/accepted...): planned as R0 in cycle 8.
+- `aw task mine` doesn't list tasks waiting for *my* review (removed under rule 19); plan it with the reviewer workflow in cycle 8.
+- No alert when a task hasn't moved for N minutes (PLAN §11). That belongs to the watcher.
+- Tasks have no `branch` yet. Cycle 8 needs one for `aw review checkout`.
 
 ## Cycle 8: worktree workflow (review checkout, merge, writes-glob check)
+*Refined after cycle 7:*
+- R0 **Kind permissions**: `approved`/`changes-requested` only from the task's reviewer (or a reviewer-persona agent if none is set); `merged` only with the `merge` capability; `qa-passed`/`qa-failed` only from qa; `accepted`/`rejected` only from the product-owner. The human may send any kind. Table test over (persona × kind), plus the bypass case from the cycle 7 retro (a builder sending `approved` to devops is refused). Mutation target: each row.
+- R0b `aw task start` records `branch: aw/<agent>/T-n` and creates that branch in the owner's worktree. Observe it inside the worktree (rule 10).
+- R0c `aw task mine` for a reviewer also lists tasks in `in-review` where they are the reviewer (backlog from cycle 7).
+- Fixture notes (rule 23): every test that spawns builder, reviewer or qa needs `gitRepo()`; agent names come from `[team]` expansion (`n = 1` → `builder`).
 - R1 `aw review checkout T-n` switches the reviewer worktree to the builder's branch. Observed inside the worktree (`git branch --show-current`).
 - R2 A writes-glob violation (qa changes `src/`) is detected from `git diff --name-only` and reported.
 - R3 A merge conflict → the merge is not forced, and the builder gets `changes-requested`.

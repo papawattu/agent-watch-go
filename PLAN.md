@@ -49,7 +49,7 @@ A local harness that runs a **team of coding agents**. A watcher process starts 
                               └───────────────────────────┘
 ```
 
-There are two long-running processes from the same binary. **`aw watch`** (headless; supervises agents, sends nudges, updates task state, serves `.aw/watcher.sock`) and **`aw tui`** (a client; you can open and close it freely). The diagram above shows the TUI's side; the watcher uses the same tmux and mail layers.
+There are two long-running processes from the same binary. **`aw watch`** (headless; supervises agents, sends nudges, serves `.aw/watcher.sock`) and **`aw tui`** (a client; you can open and close it freely). The diagram above shows the TUI's side; the watcher uses the same tmux and mail layers.
 
 Key point: **the `aw` binary is also the agents' mail and task client.** Every agent session is started with `AW_HOME`, `AW_AGENT=<name>` and `AW_PERSONA=<persona>` in its environment, so an agent only needs to run shell commands like `aw mail inbox` or `aw mail send bob "..."`. That works with any agent that has a shell tool, without needing an MCP server. An MCP server is an optional extra (Phase 5).
 
@@ -197,7 +197,6 @@ Where a runtime can't enforce `writes`, the watcher checks it after the fact: fo
 `aw watch` is a small headless process. It runs in its own tmux session `aw-watcher`, so it keeps running after you close the TUI. It:
 - keeps the team running: crashed agents (dead panes) restart after 1s, 2s, then 4s. The 4th crash within 10 minutes marks the agent `failed`, and the human gets mail. Agents stopped with `aw down` stay stopped. Running `aw up <agent>` by hand clears the failure;
 - tracks the status of each agent (below) and sends nudges (§6.4);
-- updates task state from mail events (§5.7);
 - runs in tmux session `aw-watcher`, which `aw up` starts (`--no-watch` to skip) and `aw down` stops. `aw watch --once` runs a single pass. Its state (crash history, which messages were already nudged) is in `.aw/state/watcher.json`. *(A control socket for the TUI is deferred until the TUI needs it.)*
 
 **Status detection**, from most to least reliable:
@@ -209,7 +208,7 @@ Where a runtime can't enforce `writes`, the watcher checks it after the fact: fo
 
 ### 5.7 Tasks and the default workflow
 
-Tasks are small files `.aw/tasks/T-<n>.md` (frontmatter: title, state, owner, reviewer, branch, spec, thread id; body: description and acceptance criteria). The orchestrator manages them with `aw task new|assign|block|close`. Everyone can run `aw task mine|show`. Mail about a task carries `X-Aw-Task: T-7`, and the watcher moves the task's state forward from the message's `X-Aw-Kind`:
+Tasks are small files `.aw/tasks/T-<n>.md` (frontmatter: id, title, type, state, owner, reviewer, spec, parent, bugs, history; body: description and acceptance criteria). Every write holds a `flock` on `.aw/tasks/.lock`; IDs come from `.aw/tasks/.next` and are never reused. The orchestrator manages tasks with `aw task new|assign|block|unblock|close` (`assign` also mails the owner). Owners run `aw task start`. Everyone can run `aw task list|mine|show`. Mail about a task carries `X-Aw-Task: T-7`, and **the send itself** moves the task's state from the message's `X-Aw-Kind`. The check, the delivery and the state change happen together under the task lock, so a kind that doesn't fit the task's state is refused with the reason and nothing is delivered. `--task` must name an existing task, and unknown kinds are refused.
 
 ```
 human ──request──▶ product-owner ──spec──▶ orchestrator ──design?──▶ architect
@@ -226,7 +225,7 @@ human ──request──▶ product-owner ──spec──▶ orchestrator ─�
                      human ◀──accepted── product-owner ◀──done── orchestrator ◀┘
 ```
 
-Task states: `new → assigned → in-progress → in-review ⇄ changes-requested → approved → merged → in-qa → qa-passed → accepted` (+ `qa-failed`, `blocked`, `rejected`). When a task fails QA it stays open, linked to the bug tasks qa files, and goes back to `in-qa` once those are merged.
+Task states: `new → assigned → in-progress → in-review ⇄ changes-requested → approved → in-qa (on merged) → qa-passed → accepted` (+ `qa-failed`, `blocked`, `rejected`, `closed`). `accepted`, `rejected` and `closed` are final. `blocked` remembers where it came from, and `unblock` returns the task there. When a task fails QA it stays open, linked to the bug tasks qa files (`parent`/`bugs`), and goes back to `in-qa` once every bug is merged, closed or rejected. The full transition table is in `docs/tdd/LOG.md` (cycle 7).
 Mail kinds: `request, spec, design, task, question, answer, review-request, changes-requested, approved, merged, qa-passed, qa-failed, bug, done, accepted, rejected, blocked, status`.
 
 **Bugs** are tasks with `type: bug`. qa (and the product-owner) can file them with `aw task report` (the `task.report` capability). They start as `new`, with reproduction steps, expected vs actual behaviour and the failing test. The orchestrator triages and assigns them like any other task.
@@ -270,8 +269,9 @@ aw mail thread <id>                      # whole conversation
 aw mail wait [--timeout 10m]             # block until new mail (for scripted agents)
 aw mail send ... --kind <kind> --task <id>   # typed message, moves the task forward
 aw who                                   # agents, personas, status (so agents know who exists)
-aw task mine|show <id>                   # everyone
-aw task new|assign|block|close           # orchestrator (task.manage)
+aw task list|mine|show <id>              # everyone
+aw task start <id>                       # the task's owner
+aw task new|assign|block|unblock|close   # orchestrator (task.manage); assign mails the owner
 aw task report -s "..." --for T-7        # qa, product-owner (task.report): file a bug
 aw review checkout <task>                # reviewer
 aw team request scale <persona> <n>      # needs team.scale; human approves
@@ -399,7 +399,7 @@ Top-level commands: `aw init`, `aw watch`, `aw up [agent]` (start the team, laun
 
 ## 9. Milestones
 
-**Status (2026-12-03):** Phase 0 ✅, Phase 1 ✅, Phase 2 ✅, end-to-end tests ✅, Phase 4 watcher ✅ (supervision, nudges, `allow_from`, rate limit; not yet heuristic idle detection or the control socket). Next: cycle 7 (tasks). See `docs/tdd/LOG.md`.
+**Status (2026-12-04):** Phase 0 ✅, Phase 1 ✅, Phase 2 ✅, end-to-end tests ✅, Phase 4 watcher ✅ (supervision, nudges, `allow_from`, rate limit; not yet heuristic idle detection or the control socket), Phase 4b tasks ✅ (state machine driven by mail at send time, bugs, capabilities). Next: cycle 8 (worktree workflow). See `docs/tdd/LOG.md`.
 
 | Phase | Scope | Done when |
 |---|---|---|

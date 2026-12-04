@@ -17,6 +17,7 @@ import (
 	"agent-watch/internal/config"
 	"agent-watch/internal/mail"
 	"agent-watch/internal/persona"
+	"agent-watch/internal/task"
 )
 
 // Tmux is what the CLI needs from tmux: the agent manager's subset plus typing and reading panes.
@@ -51,7 +52,7 @@ func NewRoot(d Deps) *cobra.Command {
 		initCmd(d),
 		upCmd(d), downCmd(d), whoCmd(d), attachCmd(d), statusCmd(d),
 		promptCmd(d), peekCmd(d), watchCmd(d),
-		mailCmd(d),
+		mailCmd(d), taskCmd(d),
 	)
 	return root
 }
@@ -69,6 +70,7 @@ type project struct {
 	Tmux       Tmux
 	Manager    *agent.Manager
 	Store      *mail.Store
+	Tasks      *task.Board
 }
 
 // findHome returns $AW_HOME, or the nearest .aw/ with an aw.toml walking up from cwd.
@@ -109,11 +111,14 @@ func (d Deps) load() (*project, error) {
 	root := filepath.Dir(home)
 	socket := socketFor(root)
 	tm := d.Tmux(socket)
+	tasks := &task.Board{Dir: filepath.Join(home, "tasks"), Now: d.Now}
 	return &project{
 		Root: root, Home: home, Config: cfg, Socket: socket, Tmux: tm,
 		Manager: &agent.Manager{Root: root, Home: home, Config: cfg, Tmux: tm, AwBin: d.AwBin},
 		Store: &mail.Store{Root: filepath.Join(home, "mail"), Now: d.Now, MaxHops: cfg.Settings.MaxHops,
-			Directory: cfg.Directory(), Policy: cfg.Policy, RateLimit: cfg.Settings.RateLimit},
+			Directory: cfg.Directory(), Policy: cfg.Policy, RateLimit: cfg.Settings.RateLimit,
+			Guard: taskGuard(tasks)},
+		Tasks: tasks,
 	}, nil
 }
 
