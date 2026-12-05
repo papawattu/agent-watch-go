@@ -16,6 +16,7 @@ type AgentRow struct {
 	Status        string // hook status: busy | idle | waiting | error, or ""
 	Task          string // the agent's current task, or ""
 	Model         string
+	Runtime       string // effective runtime, "claude-code (fallback)" when it fell back
 	Unread        int
 	ExitStatus    int
 	Activity      time.Time

@@ -9,7 +9,7 @@ aw init               # .aw/aw.toml + .aw/personas/*.md
 aw up                 # start the team + watcher (builder/reviewer/qa need a git repo with a commit)
 aw tui                # k9s-style UI: :agents :tasks :mail :inbox, / filter, enter pane,
                       #   s attach, p prompt, r restart, ctrl-d kill, d describe, ? help, :q quit
-aw who                # agents, state, hook status, unread mail
+aw who                # agents, state, hook status, runtime/model/MCP/tools, unread mail
 aw attach builder-1   # watch or steer an agent (C-b d to detach)
 aw peek builder-1     # print the last lines of its screen
 aw prompt builder-1 "run the tests"   # type a line into its session
@@ -25,6 +25,23 @@ aw check             # files agents changed outside their persona's writes
 aw watch --once       # one watcher pass: restart crashed agents, nudge idle ones about mail
 aw down               # stop the team and the watcher
 ```
+
+A persona can list harnesses in order of preference, and the MCP servers and tools it gets
+([spec](docs/specs/persona-harness-preferences.md)):
+
+```yaml
+harnesses:                 # the first whose program is on PATH starts; a fallback mails you
+  - runtime: pi            # claude-code | pi | shell
+    model: vllm/qwen3.8-27b
+  - runtime: claude-code
+    model: claude-sonnet-5-5
+mcp: [honcho]              # names from .aw/mcp.json {"mcpServers": {...}}; [] = none; absent = harness default
+tools:                     # read, edit, write, bash, web, notebook
+  allow: [read, bash]      # absent = the harness default set
+  deny: [web]              # readonly: true adds edit, write, notebook
+```
+
+Run the real pi check with `AW_E2E_PI=1 go test -run TestE2EPiStatus ./e2e` (needs pi and a reachable model).
 
 Design: [PLAN.md](PLAN.md). How it was built (TDD cycles and retros): [docs/tdd/LOG.md](docs/tdd/LOG.md).
 

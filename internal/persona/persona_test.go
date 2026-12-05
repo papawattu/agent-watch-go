@@ -176,3 +176,60 @@ func TestLoadOverridesAndAdds(t *testing.T) {
 		t.Fatalf("missing dir should give builtins: %d %v", len(ps), err)
 	}
 }
+
+// H1: an ordered harness list; the legacy pair is a one-entry list; both forms is an error.
+func TestHarnesses(t *testing.T) {
+	p, err := Parse([]byte("---\nname: b\nharnesses:\n  - runtime: pi\n    model: vllm/qwen3.8-27b\n  - runtime: claude-code\n    model: claude-sonnet-5-5\n---\nbody\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Harnesses) != 2 || p.Harnesses[0] != (Harness{"pi", "vllm/qwen3.8-27b"}) || p.Harnesses[1] != (Harness{"claude-code", "claude-sonnet-5-5"}) {
+		t.Fatalf("harnesses: %+v", p.Harnesses)
+	}
+	if p.Runtime != "pi" || p.Model != "vllm/qwen3.8-27b" {
+		t.Fatalf("Runtime/Model must be the first entry: %q %q", p.Runtime, p.Model)
+	}
+	legacy, err := Parse([]byte(builderDoc))
+	if err != nil || len(legacy.Harnesses) != 1 || legacy.Harnesses[0] != (Harness{"claude-code", "claude-sonnet-5-5"}) {
+		t.Fatalf("legacy pair: %+v %v", legacy, err)
+	}
+	bare, err := Parse([]byte("---\nname: x\n---\nbody\n"))
+	if err != nil || len(bare.Harnesses) != 1 || bare.Harnesses[0] != (Harness{Runtime: "claude-code"}) {
+		t.Fatalf("default: %+v %v", bare, err)
+	}
+	for name, c := range map[string]struct{ doc, mention string }{
+		"both runtime": {"---\nname: x\nruntime: pi\nharnesses:\n  - runtime: pi\n---\nb\n", "harnesses and runtime/model"},
+		"both model":   {"---\nname: x\nmodel: m\nharnesses:\n  - runtime: pi\n---\nb\n", "harnesses and runtime/model"},
+		"empty list":   {"---\nname: x\nharnesses: []\n---\nb\n", "harnesses is empty"},
+		"no runtime":   {"---\nname: x\nharnesses:\n  - model: m\n---\nb\n", "harnesses[0] has no runtime"},
+	} {
+		if _, err := Parse([]byte(c.doc)); err == nil || !strings.Contains(err.Error(), c.mention) {
+			t.Errorf("%s: want error mentioning %q, got %v", name, c.mention, err)
+		}
+	}
+}
+
+// H2: mcp absent, [] and a list stay distinct; tools parse.
+func TestMCPAndTools(t *testing.T) {
+	parse := func(front string) *Persona {
+		t.Helper()
+		p, err := Parse([]byte("---\nname: x\n" + front + "---\nbody\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if p := parse(""); p.MCP != nil {
+		t.Fatalf("absent mcp must be nil: %v", *p.MCP)
+	}
+	if p := parse("mcp: []\n"); p.MCP == nil || len(*p.MCP) != 0 {
+		t.Fatalf("mcp: [] must be an empty, non-nil list: %v", p.MCP)
+	}
+	if p := parse("mcp: [honcho, github]\n"); p.MCP == nil || strings.Join(*p.MCP, ",") != "honcho,github" {
+		t.Fatalf("mcp list: %v", p.MCP)
+	}
+	p := parse("tools:\n  allow: [read, bash]\n  deny: [web]\n")
+	if strings.Join(p.Tools.Allow, ",") != "read,bash" || strings.Join(p.Tools.Deny, ",") != "web" {
+		t.Fatalf("tools: %+v", p.Tools)
+	}
+}

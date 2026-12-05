@@ -44,9 +44,9 @@ func fixture() *fake {
 		snap: Snapshot{
 			Project: "acme", WatcherUp: true,
 			Agents: []AgentRow{
-				{Name: "builder-1", Persona: "builder", State: "running", Status: "busy", Task: "T-1", Model: "sonnet-5-5", Activity: t0.Add(-2 * time.Second)},
-				{Name: "builder-2", Persona: "builder", State: "exited", ExitStatus: 1, Model: "sonnet-5-5", Unread: 1, Activity: t0.Add(-5 * time.Minute)},
-				{Name: "reviewer", Persona: "reviewer", State: "running", Status: "idle", Model: "opus-5-5", Activity: t0.Add(-4 * time.Minute)},
+				{Name: "builder-1", Persona: "builder", State: "running", Status: "busy", Task: "T-1", Model: "sonnet-5-5", Runtime: "claude-code", Activity: t0.Add(-2 * time.Second)},
+				{Name: "builder-2", Persona: "builder", State: "exited", ExitStatus: 1, Model: "sonnet-5-5", Runtime: "claude-code (fallback)", Unread: 1, Activity: t0.Add(-5 * time.Minute)},
+				{Name: "reviewer", Persona: "reviewer", State: "running", Status: "idle", Model: "opus-5-5", Runtime: "pi", Activity: t0.Add(-4 * time.Minute)},
 			},
 			Tasks: []*task.Task{
 				{ID: "T-1", Title: "Login form", State: task.InProgress, Owner: "builder-1", Reviewer: "reviewer", Branch: "aw/builder-1/T-1", Created: t0.Add(-time.Hour)},
@@ -208,7 +208,8 @@ func golden(t *testing.T, name, got string) {
 func TestFrameGolden(t *testing.T) {
 	h := newH(t, 100, 20)
 	h.has("acme", "3 (1 busy)", "2 (1 in review)", "watcher: ok", "Agents(all)[3]", "<agents>",
-		"<ctrl-d>", "Kill", "<s>", "Attach", "exited(1)", "sonnet-5-5", "T-1")
+		"<ctrl-d>", "Kill", "<s>", "Attach", "exited(1)", "sonnet-5-5", "T-1",
+		"RUNTIME", "claude-code (fallback)") // D2: the effective runtime
 	golden(t, "agents", h.view())
 
 	h.f.snap.WatcherUp = false

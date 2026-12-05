@@ -114,3 +114,12 @@ tools:
 - **D1.** Builders and QA fall back to claude-code (`claude-sonnet-5-5`) when pi is unavailable, and the human is mailed each time (AC 2).
 - **D2.** pi gets the persona's MCP servers through its own per-agent config dir (`--agent-dir <state>/<agent>.pi/`), written at launch. The dir also holds the models config, so the vllm provider resolves.
 - **D3.** Every claude-code persona keeps `mcp: [honcho]` only.
+
+## As built (cycle 10, `docs/tdd/LOG.md` D28–D34)
+
+- **Tools on claude-code:** `allow` uses `--tools`, not `--allowedTools`. `--allowedTools` only skips permission prompts, so it would not limit anything. `read` covers `Read,Glob,Grep` (pi: `read,grep,find,ls`).
+- **AC 10 on pi:** pi has no web or notebook tool, so `deny: [web]` adds no flag there (denying a missing tool is already true). *Allowing* one is an error (AC 12).
+- **`aw.toml` overrides:** `[[agent]]` `model` or `cmd` is refused for a persona with more than one harness entry, because a model or program for one harness is wrong for the others.
+- **pi with servers (D2):** the per-agent agent dir links (not copies) the user's `models.json`, because it holds API keys. In that mode pi does not load the user's `settings.json`, so its pi packages and default model don't apply. Set `model` in the entry.
+- **The fallback mail** comes from `watcher` with kind `status`, sent by whatever started the agent (`aw up`, the TUI restart, or the watcher's crash restart).
+- **Before restarting the coxswain team** with `mcp: [honcho]`, define `honcho` in `.aw/mcp.json`. `--strict-mcp-config` ignores every other MCP source, plugin servers included.

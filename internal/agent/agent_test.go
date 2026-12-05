@@ -241,7 +241,7 @@ func TestIntegrationShellAgent(t *testing.T) {
 	t.Parallel()
 	ps, _ := persona.Builtins()
 	sh := *ps["architect"]
-	sh.Runtime = "shell"
+	sh.Runtime, sh.Harnesses = "shell", []persona.Harness{{Runtime: "shell"}} // Harnesses is what starts (cycle 10)
 	ps["architect"] = &sh
 	cfg, err := config.Parse([]byte("[team]\narchitect = 1\n[[agent]]\nname = \"architect\"\ncmd = \"bash --norc --noprofile\"\n"), ps)
 	if err != nil {

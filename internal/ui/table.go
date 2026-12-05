@@ -235,7 +235,7 @@ var agentsRes, tasksRes, mailRes *resource
 func init() {
 	agentsRes = &resource{
 		name: "Agents", crumb: "agents",
-		cols: []string{"NAME", "PERSONA", "STATE", "STATUS", "TASK", "MODEL", "UNREAD", "ACTIVE"},
+		cols: []string{"NAME", "PERSONA", "STATE", "STATUS", "TASK", "RUNTIME", "MODEL", "UNREAD", "ACTIVE"},
 		wide: 0,
 		rows: func(a *App, _ string) []row {
 			var out []row
@@ -250,7 +250,7 @@ func init() {
 				}
 				st, bold := agentStyle(ag)
 				out = append(out, row{key: ag.Name, style: st, bold: bold, data: ag, cells: []string{
-					ag.Name, dash(ag.Persona), state, dash(ag.Status), dash(ag.Task), dash(ag.Model),
+					ag.Name, dash(ag.Persona), state, dash(ag.Status), dash(ag.Task), dash(ag.Runtime), dash(ag.Model),
 					strconv.Itoa(ag.Unread), active}})
 			}
 			return out

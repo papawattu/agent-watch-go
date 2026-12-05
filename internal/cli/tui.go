@@ -60,8 +60,8 @@ func (b *tuiBackend) Load() (ui.Snapshot, error) {
 	for _, st := range sts {
 		r := ui.AgentRow{Name: st.Agent, Persona: st.Persona, State: string(st.State), ExitStatus: st.ExitStatus,
 			Activity: st.Activity, Status: p.Manager.HookStatus(st.Agent), Task: currentTask(tasks, st.Agent)}
-		if a, ok := p.Config.Agent(st.Agent); ok {
-			r.Model = a.Model
+		if e, err := p.Manager.Effective(st.Agent); err == nil && st.State != agent.Orphan {
+			r.Runtime, r.Model = runtimeText(e), e.Model
 		}
 		s.Agents = append(s.Agents, r)
 	}
@@ -184,8 +184,17 @@ func (b *tuiBackend) describeAgent(name string) (string, error) {
 	}
 	var w bytes.Buffer
 	ps := a.Persona
-	fmt.Fprintf(&w, "Name: %s\nPersona: %s\nDescription: %s\nRuntime: %s\nModel: %s\nWorkspace: %s\n",
-		a.Name, ps.Name, ps.Description, ps.Runtime, dash(a.Model), dash(ps.Workspace))
+	fmt.Fprintf(&w, "Name: %s\nPersona: %s\nDescription: %s\n", a.Name, ps.Name, ps.Description)
+	if e, err := b.p.Manager.Effective(name); err != nil {
+		fmt.Fprintf(&w, "Runtime: none (%v)\n", err)
+	} else {
+		fmt.Fprintf(&w, "Runtime: %s\n", runtimeText(e))
+		for _, sk := range e.Skipped {
+			fmt.Fprintf(&w, "Skipped: %s (%s)\n", sk.Runtime, sk.Reason)
+		}
+		fmt.Fprintf(&w, "Model: %s\nMCP: %s\nTools: %s\n", dash(e.Model), mcpText(e), toolsText(e))
+	}
+	fmt.Fprintf(&w, "Workspace: %s\n", dash(ps.Workspace))
 	fmt.Fprintf(&w, "Capabilities: %s\nWrites: %s\nAllow from: %s\n",
 		dash(strings.Join(ps.Capabilities, ", ")), dash(strings.Join(ps.Writes, ", ")), dash(strings.Join(ps.Mail.AllowFrom, ", ")))
 	sts, err := b.p.Manager.Status()

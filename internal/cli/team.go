@@ -90,12 +90,55 @@ func downCmd(d Deps) *cobra.Command {
 }
 
 type whoRow struct {
-	Name       string `json:"name"`
-	Persona    string `json:"persona"`
-	State      string `json:"state"`
-	Status     string `json:"status"`
-	ExitStatus int    `json:"exit_status"`
-	Unread     int    `json:"unread"`
+	Name       string       `json:"name"`
+	Persona    string       `json:"persona"`
+	State      string       `json:"state"`
+	Status     string       `json:"status"`
+	ExitStatus int          `json:"exit_status"`
+	Unread     int          `json:"unread"`
+	Runtime    string       `json:"runtime"`
+	Model      string       `json:"model"`
+	Fallback   bool         `json:"fallback"`
+	Skipped    []agent.Skip `json:"skipped,omitempty"`
+	MCP        *[]string    `json:"mcp"` // null = the harness default
+	Tools      whoTools     `json:"tools"`
+}
+
+type whoTools struct {
+	Allow []string `json:"allow"`
+	Deny  []string `json:"deny"`
+}
+
+// runtimeText, mcpText and toolsText are how aw who and the TUI show an effective harness (AC 13).
+func runtimeText(e agent.Effective) string {
+	if e.Fallback {
+		return e.Runtime + " (fallback)"
+	}
+	return e.Runtime
+}
+
+func mcpText(e agent.Effective) string {
+	switch {
+	case e.MCP == nil:
+		return "default"
+	case len(*e.MCP) == 0:
+		return "none"
+	}
+	return strings.Join(*e.MCP, ",")
+}
+
+func toolsText(e agent.Effective) string {
+	var parts []string
+	if len(e.Allow) > 0 {
+		parts = append(parts, "allow "+strings.Join(e.Allow, ","))
+	}
+	if len(e.Deny) > 0 {
+		parts = append(parts, "deny "+strings.Join(e.Deny, ","))
+	}
+	if len(parts) == 0 {
+		return "default"
+	}
+	return strings.Join(parts, "; ")
 }
 
 func whoCmd(d Deps) *cobra.Command {
@@ -116,21 +159,32 @@ func whoCmd(d Deps) *cobra.Command {
 			rows := []whoRow{}
 			for _, s := range sts {
 				unread, _ := p.Store.List(s.Agent, true)
-				rows = append(rows, whoRow{Name: s.Agent, Persona: s.Persona, State: string(s.State),
-					Status: dash(p.Manager.HookStatus(s.Agent)), ExitStatus: s.ExitStatus, Unread: len(unread)})
+				r := whoRow{Name: s.Agent, Persona: s.Persona, State: string(s.State),
+					Status: dash(p.Manager.HookStatus(s.Agent)), ExitStatus: s.ExitStatus, Unread: len(unread)}
+				if s.State != agent.Orphan {
+					// A stopped agent with no usable harness shows "none"; aw up gives the reasons.
+					r.Runtime = "none"
+					if e, err := p.Manager.Effective(s.Agent); err == nil {
+						r.Runtime, r.Model, r.Fallback, r.Skipped, r.MCP = e.Runtime, e.Model, e.Fallback, e.Skipped, e.MCP
+						r.Tools = whoTools{Allow: e.Allow, Deny: e.Deny}
+					}
+				}
+				rows = append(rows, r)
 			}
 			out := cmd.OutOrStdout()
 			if asJSON {
 				return json.NewEncoder(out).Encode(rows)
 			}
 			tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "NAME\tPERSONA\tSTATE\tSTATUS\tUNREAD")
+			fmt.Fprintln(tw, "NAME\tPERSONA\tSTATE\tSTATUS\tRUNTIME\tMODEL\tMCP\tTOOLS\tUNREAD")
 			for _, r := range rows {
 				state := r.State
 				if r.State == string(agent.Exited) {
 					state = fmt.Sprintf("exited(%d)", r.ExitStatus)
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\n", r.Name, r.Persona, state, r.Status, r.Unread)
+				e := agent.Effective{Runtime: r.Runtime, Fallback: r.Fallback, MCP: r.MCP, Allow: r.Tools.Allow, Deny: r.Tools.Deny}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\n", r.Name, r.Persona, state, r.Status,
+					dash(runtimeText(e)), dash(r.Model), mcpText(e), toolsText(e), r.Unread)
 			}
 			return tw.Flush()
 		},

@@ -131,6 +131,13 @@ func Parse(data []byte, personas map[string]*persona.Persona) (*Config, error) {
 		if s.Cwd != "" {
 			a.Cwd = s.Cwd
 		}
+		// D29: a model or program for one harness is wrong for the others.
+		for key, v := range map[string]string{"model": s.Model, "cmd": s.Cmd} {
+			if v != "" && len(a.Persona.Harnesses) > 1 {
+				return nil, fmt.Errorf("agent %s: %s needs a single harness (persona %s lists %d)",
+					s.Name, key, a.Persona.Name, len(a.Persona.Harnesses))
+			}
+		}
 		if s.Model != "" {
 			a.Model = s.Model
 		}

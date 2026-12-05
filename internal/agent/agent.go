@@ -2,6 +2,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -36,6 +37,141 @@ type Manager struct {
 	Config *config.Config
 	Tmux   Tmux
 	AwBin  string // path of the aw binary, used in hooks
+	// LookPath reports whether a program is on the session's PATH (D28); nil = the real lookup.
+	LookPath func(program string) error
+	// Notify tells the human something about a start, such as a fallback (D30); nil = nobody.
+	Notify func(agent, subject, body string) error
+	PiHome string // the user's pi agent dir (D33)
+}
+
+// Skip is a harness entry that wasn't used, and why.
+type Skip struct {
+	Runtime string `json:"runtime"`
+	Model   string `json:"model,omitempty"`
+	Reason  string `json:"reason"`
+}
+
+// Effective is the harness an agent runs on, or would run on if started now (D31).
+type Effective struct {
+	Runtime  string    `json:"runtime"`
+	Model    string    `json:"model"`
+	Fallback bool      `json:"fallback"`
+	Skipped  []Skip    `json:"skipped,omitempty"`
+	MCP      *[]string `json:"mcp"`
+	Allow    []string  `json:"allow,omitempty"`
+	Deny     []string  `json:"deny,omitempty"`
+}
+
+// Resolve picks the persona's first usable harness entry (D28).
+func (m *Manager) Resolve(name string) (Effective, error) {
+	a, ok := m.Config.Agent(name)
+	if !ok {
+		return Effective{}, fmt.Errorf("no agent %q in config", name)
+	}
+	e, _, err := m.resolve(a)
+	return e, err
+}
+
+// Effective is what a running agent was started with, else what Resolve would pick now (D31).
+func (m *Manager) Effective(name string) (Effective, error) {
+	if m.Tmux.HasSession(tmux.SessionName(name)) {
+		if raw, err := os.ReadFile(m.harnessFile(name)); err == nil {
+			var e Effective
+			if err := json.Unmarshal(raw, &e); err == nil {
+				return e, nil
+			}
+		}
+	}
+	return m.Resolve(name)
+}
+
+func (m *Manager) harnessFile(name string) string {
+	return filepath.Join(m.Home, "state", name+".harness.json")
+}
+
+// resolve walks the harness list in order. With aw.toml cmd set the program check is skipped:
+// cmd is a shell string the human owns (D29).
+func (m *Manager) resolve(a *config.Agent) (Effective, runtime.Adapter, error) {
+	look := m.LookPath
+	if look == nil {
+		look = m.lookPath
+	}
+	hs := a.Persona.Harnesses
+	var skipped []Skip
+	for i, h := range hs {
+		adapter, err := runtime.For(h.Runtime)
+		if err != nil {
+			skipped = append(skipped, Skip{Runtime: h.Runtime, Model: h.Model, Reason: err.Error()})
+			continue
+		}
+		if a.Cmd == "" {
+			if err := look(adapter.Program()); err != nil {
+				skipped = append(skipped, Skip{Runtime: h.Runtime, Model: h.Model,
+					Reason: fmt.Sprintf("%q not found on PATH", adapter.Program())})
+				continue
+			}
+		}
+		model := h.Model
+		if len(hs) == 1 {
+			model = a.Model // the persona's model, or the aw.toml override
+		}
+		return Effective{Runtime: h.Runtime, Model: model, Fallback: i > 0, Skipped: skipped,
+			MCP: a.Persona.MCP, Allow: a.Persona.Tools.Allow,
+			Deny: runtime.EffectiveDeny(a.Persona.Readonly, a.Persona.Tools.Deny)}, adapter, nil
+	}
+	var why []string
+	for _, sk := range skipped {
+		why = append(why, sk.Runtime+": "+sk.Reason)
+	}
+	return Effective{}, nil, fmt.Errorf("no usable harness: %s", strings.Join(why, "; "))
+}
+
+// lookPath is the default program lookup: aw's own directory first, as in the session's PATH
+// (see prepare), then $PATH.
+func (m *Manager) lookPath(program string) error {
+	dirs := filepath.SplitList(os.Getenv("PATH"))
+	if filepath.IsAbs(m.AwBin) {
+		dirs = append([]string{filepath.Dir(m.AwBin)}, dirs...)
+	}
+	for _, d := range dirs {
+		if d == "" {
+			continue
+		}
+		if fi, err := os.Stat(filepath.Join(d, program)); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("%q not found on PATH", program)
+}
+
+// mcpServers picks the listed servers from .aw/mcp.json (D33). Nil means the harness default.
+func (m *Manager) mcpServers(list *[]string) (*runtime.Servers, error) {
+	if list == nil {
+		return nil, nil
+	}
+	out := runtime.Servers{}
+	if len(*list) == 0 {
+		return &out, nil
+	}
+	path := filepath.Join(m.Home, "mcp.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("mcp server %q: no server definitions (%v)", (*list)[0], err)
+	}
+	var f struct {
+		MCPServers runtime.Servers `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	for _, n := range *list {
+		def, ok := f.MCPServers[n]
+		if !ok {
+			return nil, fmt.Errorf("mcp server %q is not defined in %s", n, path)
+		}
+		out[n] = def
+	}
+	return &out, nil
 }
 
 type State string
@@ -78,17 +214,33 @@ func (m *Manager) Spawn(name string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
-	launch, err := m.prepare(a, ws)
+	launch, eff, err := m.prepare(a, ws)
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	m.clearHookStatus(name)
-	return m.Tmux.NewSession(session, ws, launch.Env, launch.Command)
+	if err := m.Tmux.NewSession(session, ws, launch.Env, launch.Command); err != nil {
+		return err
+	}
+	if eff.Fallback && m.Notify != nil { // D30: never a silent fallback
+		var why []string
+		for _, sk := range eff.Skipped {
+			why = append(why, fmt.Sprintf("- %s %s: %s", sk.Runtime, sk.Model, sk.Reason))
+		}
+		subject := fmt.Sprintf("%s started on fallback %s (%s skipped)", name, eff.Runtime, eff.Skipped[0].Runtime)
+		body := fmt.Sprintf("%s started on %s %s instead of its first choice. Skipped:\n%s\n\nFix that, then restart it (`aw down` and `aw up`, or r in aw tui).\n",
+			name, eff.Runtime, eff.Model, strings.Join(why, "\n"))
+		if err := m.Notify(name, subject, body); err != nil {
+			return fmt.Errorf("%s started on a fallback, but telling the human failed: %w", name, err)
+		}
+	}
+	return nil
 }
 
 // prepare renders the persona prompt, asks the runtime adapter how to start the agent,
 // writes the files the launch needs, and returns the launch with the AW_* env merged in.
-func (m *Manager) prepare(a *config.Agent, ws string) (runtime.Launch, error) {
+func (m *Manager) prepare(a *config.Agent, ws string) (runtime.Launch, Effective, error) {
+	fail := func(err error) (runtime.Launch, Effective, error) { return runtime.Launch{}, Effective{}, err }
 	promptFile := filepath.Join(m.Home, "prompts", a.Name+".md")
 	prompt, err := a.Persona.Render(persona.Vars{
 		Agent:        a.Name,
@@ -100,28 +252,49 @@ func (m *Manager) prepare(a *config.Agent, ws string) (runtime.Launch, error) {
 		Branch:       m.branch(a),
 	})
 	if err != nil {
-		return runtime.Launch{}, err
+		return fail(err)
 	}
-	adapter, err := runtime.For(a.Persona.Runtime)
+	eff, adapter, err := m.resolve(a)
 	if err != nil {
-		return runtime.Launch{}, err
+		return fail(err)
+	}
+	servers, err := m.mcpServers(eff.MCP)
+	if err != nil {
+		return fail(err)
 	}
 	launch, err := adapter.Launch(runtime.Spec{
-		Agent: a.Name, Persona: a.Persona.Name, Model: a.Model, Cmd: a.Cmd, Readonly: a.Persona.Readonly,
+		Agent: a.Name, Persona: a.Persona.Name, Model: eff.Model, Cmd: a.Cmd, Readonly: a.Persona.Readonly,
 		PromptFile:   promptFile,
 		SettingsFile: filepath.Join(m.Home, "state", a.Name+".settings.json"),
 		AwBin:        m.AwBin,
+		MCP:          servers, Allow: a.Persona.Tools.Allow, Deny: a.Persona.Tools.Deny, PiHome: m.PiHome,
 	})
 	if err != nil {
-		return runtime.Launch{}, err
+		return fail(err)
 	}
 	if err := writeFile(promptFile, []byte(prompt)); err != nil {
-		return runtime.Launch{}, err
+		return fail(err)
 	}
 	for p, b := range launch.Files {
 		if err := writeFile(p, b); err != nil {
-			return runtime.Launch{}, err
+			return fail(err)
 		}
+	}
+	for p, target := range launch.Links {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return fail(err)
+		}
+		os.Remove(p) // a restart replaces the old link
+		if err := os.Symlink(target, p); err != nil {
+			return fail(err)
+		}
+	}
+	record, err := json.MarshalIndent(eff, "", "  ")
+	if err != nil {
+		return fail(err)
+	}
+	if err := writeFile(m.harnessFile(a.Name), record); err != nil {
+		return fail(err)
 	}
 	env := map[string]string{"AW_AGENT": a.Name, "AW_PERSONA": a.Persona.Name, "AW_HOME": m.Home}
 	if filepath.IsAbs(m.AwBin) {
@@ -133,7 +306,7 @@ func (m *Manager) prepare(a *config.Agent, ws string) (runtime.Launch, error) {
 		env[k] = v
 	}
 	launch.Env = env
-	return launch, nil
+	return launch, eff, nil
 }
 
 func writeFile(path string, b []byte) error {
@@ -243,18 +416,20 @@ func git(dir string, args ...string) (string, error) {
 
 // Up starts every configured agent that isn't running, returning the names started.
 func (m *Manager) Up() ([]string, error) {
+	// D34: one agent that can't start doesn't stop the others.
 	started := []string{}
+	var errs []error
 	for _, a := range m.Config.Agents {
 		err := m.Spawn(a.Name)
 		switch {
 		case errors.Is(err, ErrRunning):
 		case err != nil:
-			return started, err
+			errs = append(errs, err)
 		default:
 			started = append(started, a.Name)
 		}
 	}
-	return started, nil
+	return started, errors.Join(errs...)
 }
 
 // Down kills every agent session (aw-*) on the server, returning the agent names.

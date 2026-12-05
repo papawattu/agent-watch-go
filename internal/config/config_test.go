@@ -161,3 +161,25 @@ func TestPolicy(t *testing.T) {
 		}
 	}
 }
+
+// H3 (D29): aw.toml model/cmd can't override a persona with several harnesses.
+func TestOverrideNeedsSingleHarness(t *testing.T) {
+	ps, err := persona.Builtins()
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := persona.Parse([]byte("---\nname: picky\nharnesses:\n  - runtime: pi\n    model: vllm/q\n  - runtime: claude-code\n---\nb\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps["picky"] = two
+	for _, key := range []string{"model", "cmd"} {
+		_, err := Parse([]byte("[[agent]]\nname = \"p\"\npersona = \"picky\"\n"+key+" = \"x\"\n"), ps)
+		if err == nil || !strings.Contains(err.Error(), "agent p") || !strings.Contains(err.Error(), key+" needs a single harness") {
+			t.Errorf("%s: want refusal naming agent p and %s, got %v", key, key, err)
+		}
+	}
+	if _, err := Parse([]byte("[[agent]]\nname = \"p\"\npersona = \"picky\"\ncwd = \"web\"\n"), ps); err != nil {
+		t.Fatalf("other overrides still work: %v", err)
+	}
+}

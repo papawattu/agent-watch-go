@@ -812,3 +812,209 @@ Totals: 158 top-level tests pass (`-race`). X9 included, the E2E tests are stabl
   - a watcher alert for tasks that stop moving;
   - an opt-in real-`claude` E2E test;
   - a control socket.
+
+## Cycle 10: persona harness preferences (harness list, pi, MCP servers, tools)
+
+Scope is `docs/specs/persona-harness-preferences.md` (product-owner, decided by the human as D1–D3), acceptance criteria 1–14. The pi adapter and R6–R8 landed first, in `cda10e4`.
+**Moved to cycle 11:** the TUI completion work planned at the end of cycle 9 (compose/reply, task actions, `:` completion, pane search).
+
+### Decisions made while planning (before any tests)
+- **D28 Harnesses are resolved at start time, by the agent manager.** An entry is usable when its runtime is known *and* its program is found on the PATH the session will get (aw's own directory first, then `$PATH`). The program is the adapter's default (`claude`, `pi`, `bash`). The lookup is a `Manager.LookPath` field so unit tests don't depend on what this machine has installed; the default is tested on a real temp dir (rule 29).
+- **D29 `aw.toml` `model`/`cmd` only apply to a single-entry persona.** A model ID or program for one harness is wrong for the others, so an `[[agent]]` `model` or `cmd` on a persona with more than one harness is refused at load, naming the agent and the key. With `cmd` set, the program check is skipped: `cmd` is a shell string the human owns (G6 uses `bash --norc --noprofile`).
+- **D30 The fallback mail is sent by whoever starts the agent.** `aw up`, the TUI restart and the watcher's crash restart all go through `Spawn`, which calls `Manager.Notify` once after a session started on a fallback entry, and never when the start fails. The CLI wires `Notify` to a `status` mail from `watcher` to `human`, the same as the crash-loop mail.
+- **D31 `aw who` and the TUI show what was actually started.** `Spawn` records the effective harness (runtime, model, fallback and the skipped entries, MCP and tools) in `state/<agent>.harness.json`. A running or exited agent shows that record. A stopped agent shows what would start now.
+- **D32 Tools.** The names are `read`, `edit`, `write`, `bash`, `web` and `notebook`. `read` means every read-only file tool (claude-code `Read,Glob,Grep`; pi `read,grep,find,ls`).
+  - claude-code `allow` uses `--tools`, **not** `--allowedTools` as the spec says. `--allowedTools` only skips permission prompts and doesn't remove anything; `--tools` limits the built-in tools.
+  - `deny` uses `--disallowedTools` (claude-code) and `--exclude-tools` (pi).
+  - An unknown name is an error. So is *allowing* a tool the harness doesn't have (pi has no `web` or `notebook`). *Denying* a tool the harness doesn't have is already true, so it adds nothing. This is how `readonly` (deny edit, write, notebook) keeps working on pi. It changes the spec's AC 10 for pi, where `deny: [web]` adds no flag.
+- **D33 MCP.** `.aw/mcp.json` has the shape `{"mcpServers": {...}}`, the same as Claude Code's and pi's own files, so an entry can be pasted across.
+  - claude-code: `--mcp-config <state>/<agent>.mcp.json --strict-mcp-config`, for `[]` too.
+  - pi: `--no-mcp` for `[]`. For a non-empty list it uses `--agent-dir <state>/<agent>.pi/` (D2), holding `mcp.json` plus a **symlink** to the user's pi `models.json` (`$PI_CODING_AGENT_DIR`, else `~/.pi/agent`). A link, not a copy, because that file holds provider API keys.
+  - `shell` accepts only `[]` or no key.
+- **D34 `aw up` keeps going.** One agent failing to start doesn't stop the rest. `Up` returns every error joined together, and `aw up` prints what started and then fails (AC 9).
+
+### Plan
+- **H1 Persona parse:**
+  - `harnesses:` parses in order.
+  - The legacy `runtime`/`model` pair becomes a one-entry list (runtime defaults to claude-code), so `Runtime`/`Model` are still the first entry.
+  - `harnesses` with `runtime` or `model` fails naming both keys.
+  - An empty list, or an entry without a runtime, fails.
+- **H2 Persona parse:** `mcp` absent vs `[]` vs `[honcho]` stay distinct. `tools.allow`/`tools.deny` parse.
+- **H3 Config (D29):** `[[agent]] model` or `cmd` on a two-entry persona fails naming the agent and the key. The existing single-entry override tests pass unchanged.
+- **H4 (AC 1):** with both programs on PATH, the first entry's runtime and model start.
+- **H5 (AC 2, D30, D31):**
+  - With pi missing, claude-code `claude-sonnet-5-5` starts. The record shows fallback with `pi: "pi" not found on PATH`.
+  - `Notify` is called exactly once per start: once more after a dead-session restart, and never without a fallback.
+- **H6 (AC 3):** with nothing usable (`gpt-cli` unknown, `pi` missing), no session is created. The error names both entries and their reasons, and `Notify` isn't called (rule 25).
+- **H7 (D29):** with `cmd` set, the program check is skipped.
+- **H8 (rule 29):** the default `LookPath` finds a program in aw's directory that isn't on `$PATH`, and fails on a name found nowhere.
+- **S1 (AC 8):**
+  - claude-code `[honcho]` gives `--mcp-config <state>/<agent>.mcp.json --strict-mcp-config`, and the file holds only honcho.
+  - `[]` writes an empty `mcpServers` and still passes strict.
+  - With the key absent there are no MCP flags and no file.
+- **S2 (AC 9):**
+  - `[nope]` stops the agent with an error naming `nope` and creates no session.
+  - `Up` still starts the others and returns the error.
+  - With no `.aw/mcp.json`, the error names the server and the file.
+- **S3 (D33):**
+  - pi `[]` gives `--no-mcp`.
+  - pi `[honcho]` gives `--agent-dir <state>/<agent>.pi`, with an `mcp.json` holding only honcho and `models.json` as a symlink to the pi home's file.
+  - Absent gives neither.
+- **S4:** shell with a non-empty `mcp` fails naming the runtime.
+- **T1 (AC 10):** claude-code `deny: [web]` adds `WebFetch,WebSearch` to `--disallowedTools`. pi `deny: [bash]` gives `--exclude-tools bash`; `deny: [web]` adds nothing (D32).
+- **T2 (AC 11):** `readonly` plus `deny: [bash]` denies Edit, Write, NotebookEdit and Bash on claude-code, and edit, write and bash on pi.
+- **T3:** `allow: [read, bash]` gives claude-code `--tools Read,Glob,Grep,Bash` and pi `--tools read,grep,find,ls,bash`.
+- **T4 (AC 12):**
+  - `telnet` fails on both adapters naming the tool and the runtime.
+  - `allow: [web]` on pi fails naming web and pi.
+  - Through `Spawn`, no session is created.
+- **T5 (AC 14, R5 pattern):** through a real `sh`, hostile model, prompt path and state paths come out unchanged as arguments, for pi (including `--agent-dir`) and for claude-code with the MCP and tool flags.
+- **R9 (AC 7, needs node; skips without it, rule 29):**
+  - node loads the generated extension with a fake `pi` and registers all five events.
+  - Firing `agent_start` runs the aw binary with `status busy` (a recording script).
+  - With a hostile aw path, the injected code doesn't run.
+- **D1 `aw who` (AC 13):**
+  - New columns RUNTIME, MODEL, MCP, TOOLS. A fallback shows as `claude-code (fallback)`. MCP shows `default`, `none` or the list; TOOLS shows `default`, or `allow …`/`deny …`.
+  - JSON adds `runtime`, `model`, `fallback`, `skipped`, `mcp` and `tools`.
+  - A running agent shows its record. A stopped agent shows what would start.
+- **D2 TUI (AC 13):** the agents table gains RUNTIME (golden updated), and describe shows Runtime (with fallback and skipped), Model, MCP and Tools.
+- **C4 `aw up` (D34):** with one broken agent, `started:` lists the others and the command fails naming the agent and the server.
+- **C5 Notify wiring (D30):** `aw up` of a falling-back agent leaves exactly one `status` mail from watcher in the human's inbox, naming the agent and `pi`.
+- **C6 (rule 29):** the pi home is `$PI_CODING_AGENT_DIR` when set, else `$HOME/.pi/agent`.
+- **X10 (AC 6, opt-in `AW_E2E_PI=1`, needs pi and a reachable model):** a pi agent under `aw up` in real tmux shows `idle` in `aw who`. `aw prompt` makes it `busy`, then `idle` once it settles.
+- **Fixture notes (rules 23 and 28):**
+  - The built-in personas use the legacy form, so the H/S/T tests write their own persona files.
+  - `Spawn` of a `main` workspace needs only the root dir; `devops`-style personas avoid git.
+  - `Notify` is nil in the existing tests, which must keep working.
+  - `aw up` in C5 starts the watcher unless `--no-watch` is passed, so the test passes it.
+  - The fake LookPath has to cover `bash` for shell agents.
+- **Existing tests touched (rule 27):**
+  - `TestFrameGolden` (new column).
+  - `aw who` tests that count words (`running` ×3 still holds).
+  - `TestUpAndDown` (Up's error contract changes, not its success path).
+  - `TestCommandSurvivesShell` stays unchanged (AC 4).
+  - The cycle 9 R6 readonly assertion (`--exclude-tools edit,write`) must survive the move to D32.
+- **Environment-dependent branches (rule 29):**
+  - LookPath default → H8.
+  - `PI_CODING_AGENT_DIR` set or unset → C6.
+  - node installed → R9 (it skips without node, and that is said in the test).
+  - A real pi and model → X10 (opt-in).
+- **Mutation targets:**
+  - order of entries;
+  - Notify only on fallback, and only after success;
+  - the both-forms error;
+  - `--strict-mcp-config`;
+  - `[]` vs absent;
+  - an unknown server stops the agent;
+  - `Up` continues;
+  - the readonly merge;
+  - deny-missing is a no-op and allow-missing errors;
+  - the extension's string quoting;
+  - symlink vs copy;
+  - a running agent reads its record;
+  - the D29 refusal.
+
+### Red
+- **Stubs first:**
+  - persona `Harness`/`Tools` types and fields;
+  - `runtime.Spec` MCP/Allow/Deny/PiHome, `Launch.Links`, `Adapter.Program()` returning "", and an `EffectiveDeny` returning nil;
+  - `agent.Skip`/`Effective` with `Resolve`/`Effective`/`lookPath` returning zero values;
+  - `Manager.LookPath`/`Notify`/`PiHome`, `Deps.LookPath`, `ui.AgentRow.Runtime`.
+- `go vet` clean. **25 tests failed:** 7 runtime, 11 agent, 1 persona, 1 config, 5 CLI/TUI, plus the golden test. **No panics** (rule 30).
+- **Two new tests passed at red, both understood:**
+  - H2: yaml already keeps an absent `mcp` and `mcp: []` apart through the `*[]string` field.
+  - R9: the extension shipped with the pi adapter in `cda10e4`. Mutant M12 proves R9 can fail.
+- X10 skips unless `AW_E2E_PI=1`.
+
+### Green
+- **persona:** `harnesses()` turns the legacy pair into a one-entry list, so `Runtime`/`Model` always name the first entry. Both forms, an empty list, or an entry with no runtime are errors.
+- **config:** the D29 refusal.
+- **runtime:**
+  - one `toolFlags` maps the neutral names through each adapter's table. Unknown names and allowing a missing tool are errors; denying a missing tool is a no-op.
+  - `EffectiveDeny` merges `readonly`.
+  - claude-code writes `<agent>.mcp.json` with `--strict-mcp-config`.
+  - pi gets `--no-mcp`, or `--agent-dir` holding `mcp.json` plus a `models.json` link.
+  - shell refuses MCP servers and `allow`.
+- **agent:**
+  - `resolve` walks the list in order, with the D29 cmd rule. `mcpServers` picks from `.aw/mcp.json`.
+  - `prepare` writes the files, makes the links (replacing an old one on restart) and the D31 record.
+  - `Spawn` calls `Notify` only after the session started on a fallback.
+  - `Up` collects errors (D34). The default `lookPath` searches aw's dir, then `$PATH`.
+- **cli:**
+  - `load` wires `LookPath`, `PiHome` and a `Notify` that sends the watcher's `status` mail.
+  - `aw who` gains RUNTIME, MODEL, MCP and TOOLS columns plus JSON fields.
+  - The TUI agents table gains RUNTIME, and describe shows the whole harness.
+- **Failures while getting to green:**
+  1. **G6 (cycle 5) set `persona.Runtime = "shell"` on the parsed struct.** `Harnesses` is now what starts, so it launched claude-code with `cmd = bash`. This is a rule 27 miss: I grepped the tests for *commands* whose needs changed, not for fixtures that *write a field* whose meaning changed. Fixed the fixture to set `Harnesses`.
+  2. **Four of my own new tests had wrong expectations.** I wrote each from my memory of a helper's output, not from the helper itself:
+     - S1 compared raw JSON bytes that `MarshalIndent` re-indents;
+     - T5 split `printf` output on newlines while the hostile paths contained newlines (now NUL-separated);
+     - H7 expected an unquoted `PATH=/bin` where `ShellQuote` always quotes;
+     - D2 ran plain `aw up` in a project that, by D34, now fails because it includes a broken agent.
+  3. **X10 passed, then failed when I tightened it.** The final check had used a bare `"39"`, so I made it `"\n39"`, but pi indents its output. It now matches a line that holds only 39. I confirmed it in the logged pane: the model's whole 1–40 answer, then idle.
+- **X10 on real pi and vLLM** (`qwen3.8-27b`) reported idle → busy → idle on two runs in a row, taking about 3s each.
+- **Rule 24 diff reread found six unplanned behaviours.** Five are kept, each with a new assertion:
+  - `aw who` shows RUNTIME `none` for an agent with no usable harness;
+  - TUI describe shows `Runtime: none (<reasons>)`;
+  - a failed fallback notice is an error but the session stays up (`TestNotifyFailure`);
+  - shell refuses `allow`;
+  - a running agent without a record (started by an older aw) is resolved fresh.
+  
+  Backlog: orphan rows show MCP/TOOLS as `default`.
+
+### Refactor and mutation check
+- Removed the `readonlyDenied`/`piReadonlyExcluded` constants: `readonly` goes through `EffectiveDeny` like any deny.
+- Mutation (rule 16), 19 mutants. Three were first written as `if false`, which left a variable unused, so they didn't compile. They were rewritten as changed comparisons.
+
+| # | mutant | result |
+|---|---|---|
+| M1 | fallback never flagged | caught |
+| M2 | notify without a fallback | caught (and the empty `Skipped[0]` would panic) |
+| M3 | notify even when the session fails to start | **not caught.** The plan named this target ("only after success") but no case for a failing start. Added `TestNoNoticeWhenStartFails` (a tmux whose `NewSession` fails); now caught. |
+| M4 | both forms accepted | caught |
+| M5 | no `--strict-mcp-config` | caught |
+| M6 | pi `[]` same as absent | caught |
+| M7 | unknown server ignored | caught |
+| M8 | `Up` stops at the first error | caught |
+| M9 | readonly not merged | caught |
+| M10 | denying a missing tool errors | caught |
+| M11 | allowing a missing tool accepted | caught |
+| M12 | extension path unquoted | caught by R8 and R9 (node) |
+| M13 | models.json copied, not linked | caught |
+| M14 | a running agent ignores its record | caught |
+| M15 | D29 refusal removed | caught |
+| M16 | entries tried in reverse | caught |
+| M17 | aw's dir not searched | caught |
+| M18 | `PI_CODING_AGENT_DIR` ignored | caught |
+| M19 | fallback hidden in who/TUI | caught |
+
+- **Totals:** 189 top-level tests pass (`-race`), plus X10, which is opt-in and passed twice on real pi.
+- The E2E tests were stable over 3 runs, and no tmux servers leaked.
+- **Environment-dependent branches (rule 29):** each is covered as planned (H8, C6, R9, X10). R9 runs here because node 22 is installed.
+
+### Retro
+**Went well**
+- **Checking the real tools while planning paid off.** Reading `claude --help` and pi's docs before writing tests found that the spec's `--allowedTools` wouldn't restrict anything, and that pi has no web or notebook tool. Both became decisions (D32) instead of green-phase surprises.
+- **The real pi test was cheap to add and passed on its first honest run.** The generated extension's event names are right on pi 1.7.0, which a unit test alone couldn't show.
+- **The mutation table found the one planned target without a case (M3)** before it could ship.
+
+**Went badly**
+- **Rule 27 again, from a new direction (G6).** The change didn't alter what a command needs; it made `persona.Runtime` a derived field. The one test that wrote it went unnoticed until green.
+- **Four expectation bugs in my own new tests.** All four came from guessing what a helper outputs (`MarshalIndent`, `ShellQuote`, printf separators) or forgetting a decision made in the same cycle (D34).
+- **A mutation target without a named case (M3)**, and three mutants that didn't compile.
+
+### Changes for the next cycles
+31. **When a field's meaning changes** (it becomes derived, defaulted or ignored), grep the tests for *writes* to it during planning and list them under rule 27.
+32. **Expectations of exact output come from the code that makes it.** Read the helper (quoting, JSON encoding, separators) before writing the string. Hostile test data that contains newlines is never split on newlines.
+33. **Every mutation target names the test case that kills it**, in the plan. Mutants change a comparison or a value, never `if false`, so they keep compiling.
+
+### Known limitations (backlog)
+- **Cycle 11:** the TUI completion work moved from cycle 10 (compose/reply, task actions, `:` completion, pane search).
+- **Harnesses:**
+  - Orphan rows in `aw who` show MCP/TOOLS as `default`.
+  - pi in `--agent-dir` mode doesn't load the user's `settings.json`, packages or `auth.json`. Only `models.json` is linked, which is enough for vLLM.
+  - pi with `--approve` also trusts a project's `.pi/mcp.json`, which can add servers beyond the persona's list.
+  - Fallback is only "program not installed", not model health (out of scope in the spec).
+  - `aw who` re-resolves stopped agents on every call, which means a PATH lookup per entry.
+- **Coxswain team:** update `builder.md`/`qa.md` to `harnesses`, define `honcho` in `.aw/mcp.json` before giving every Claude persona `mcp: [honcho]` (D3), then `aw down` and `aw up`.
+- Carried over from cycle 9: TUI v2, `display-popup` attach, the qa fast-forward, CI after merge, `scripts/demo.sh`, `aw personas upgrade`, heuristic idle detection, the stuck-task alert, and a control socket.

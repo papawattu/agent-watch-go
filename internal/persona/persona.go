@@ -32,17 +32,32 @@ type Mail struct {
 	DefaultTo string   `yaml:"default_to"`
 }
 
+// Harness is one agent CLI and model a persona can run on.
+type Harness struct {
+	Runtime string `yaml:"runtime"`
+	Model   string `yaml:"model"`
+}
+
+// Tools limits a persona's tools by harness-neutral name (read, edit, write, bash, web, notebook).
+type Tools struct {
+	Allow []string `yaml:"allow"` // empty = the harness default set
+	Deny  []string `yaml:"deny"`
+}
+
 type Persona struct {
-	Name         string   `yaml:"name"`
-	Description  string   `yaml:"description"`
-	Runtime      string   `yaml:"runtime"`
-	Model        string   `yaml:"model"`
-	Workspace    string   `yaml:"workspace"` // main | worktree | none
-	Writes       []string `yaml:"writes"`
-	Readonly     bool     `yaml:"readonly"`
-	Mail         Mail     `yaml:"mail"`
-	Capabilities []string `yaml:"capabilities"`
-	Body         string   `yaml:"-"`
+	Name         string    `yaml:"name"`
+	Description  string    `yaml:"description"`
+	Runtime      string    `yaml:"runtime"` // legacy single harness; also the first entry of Harnesses
+	Model        string    `yaml:"model"`
+	Harnesses    []Harness `yaml:"harnesses"` // in order of preference
+	MCP          *[]string `yaml:"mcp"`       // nil = the harness default; [] = none
+	Tools        Tools     `yaml:"tools"`
+	Workspace    string    `yaml:"workspace"` // main | worktree | none
+	Writes       []string  `yaml:"writes"`
+	Readonly     bool      `yaml:"readonly"`
+	Mail         Mail      `yaml:"mail"`
+	Capabilities []string  `yaml:"capabilities"`
+	Body         string    `yaml:"-"`
 }
 
 // Vars are the values available to a persona body template.
@@ -70,8 +85,8 @@ func Parse(raw []byte) (*Persona, error) {
 	if err := names.Valid(p.Name); err != nil {
 		return nil, fmt.Errorf("persona: %w", err)
 	}
-	if p.Runtime == "" {
-		p.Runtime = "claude-code"
+	if err := p.harnesses(); err != nil {
+		return nil, fmt.Errorf("persona %s: %w", p.Name, err)
 	}
 	switch p.Workspace {
 	case "":
@@ -82,6 +97,31 @@ func Parse(raw []byte) (*Persona, error) {
 	}
 	p.Body = body
 	return p, nil
+}
+
+// harnesses normalises the two forms: the legacy runtime/model pair becomes a one-entry list,
+// and Runtime/Model always name the first entry.
+func (p *Persona) harnesses() error {
+	if p.Harnesses == nil {
+		if p.Runtime == "" {
+			p.Runtime = "claude-code"
+		}
+		p.Harnesses = []Harness{{Runtime: p.Runtime, Model: p.Model}}
+		return nil
+	}
+	if p.Runtime != "" || p.Model != "" {
+		return errors.New("harnesses and runtime/model: set one form, not both")
+	}
+	if len(p.Harnesses) == 0 {
+		return errors.New("harnesses is empty")
+	}
+	for i, h := range p.Harnesses {
+		if h.Runtime == "" {
+			return fmt.Errorf("harnesses[%d] has no runtime", i)
+		}
+	}
+	p.Runtime, p.Model = p.Harnesses[0].Runtime, p.Harnesses[0].Model
+	return nil
 }
 
 // Has reports whether the persona has a capability such as "merge" or "task.manage".

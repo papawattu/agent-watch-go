@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,11 +23,12 @@ type env struct {
 	execd [][]string
 	tuis  []tea.Model // models passed to Deps.RunTUI
 	clk   time.Time   // shared across invocations, +1s per Now() call
+	path  []string    // the agent CLIs the fake PATH holds (D28)
 }
 
 func newEnv(t *testing.T) *env {
 	return &env{t: t, root: t.TempDir(), vars: map[string]string{}, tmux: tmuxtest.New(),
-		clk: time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)}
+		clk: time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC), path: []string{"claude", "bash"}}
 }
 
 // run executes aw with args as agent `as` ("" = human), feeding stdin.
@@ -59,6 +61,14 @@ func (e *env) deps(as string, out, errb *bytes.Buffer, stdin string) Deps {
 		Now:    func() time.Time { e.clk = e.clk.Add(time.Second); return e.clk },
 		AwBin:  "/bin/aw",
 		RunTUI: func(m tea.Model) error { e.tuis = append(e.tuis, m); return nil },
+		LookPath: func(p string) error {
+			for _, have := range e.path {
+				if p == have {
+					return nil
+				}
+			}
+			return errors.New("not found")
+		},
 	}
 }
 

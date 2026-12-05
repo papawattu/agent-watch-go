@@ -38,7 +38,8 @@ type Deps struct {
 	Exec           func(argv []string) error // replaces the process (attach)
 	Now            func() time.Time
 	AwBin          string
-	RunTUI         func(m tea.Model) error // runs the TUI program; nil means a real full-screen one
+	RunTUI         func(m tea.Model) error    // runs the TUI program; nil means a real full-screen one
+	LookPath       func(program string) error // finds an agent CLI (D28); nil means the real PATH lookup
 }
 
 // NewRoot builds the aw command tree.
@@ -120,14 +121,30 @@ func (d Deps) load() (*project, error) {
 		a, ok := cfg.Agent(agent)
 		return ok && a.Persona.Has(capability)
 	}}
+	store := &mail.Store{Root: filepath.Join(home, "mail"), Now: d.Now, MaxHops: cfg.Settings.MaxHops,
+		Directory: cfg.Directory(), Policy: cfg.Policy, RateLimit: cfg.Settings.RateLimit,
+		Guard: taskGuard(tasks)}
 	return &project{
 		Root: root, Home: home, Config: cfg, Socket: socket, Tmux: tm,
-		Manager: &agent.Manager{Root: root, Home: home, Config: cfg, Tmux: tm, AwBin: d.AwBin},
-		Store: &mail.Store{Root: filepath.Join(home, "mail"), Now: d.Now, MaxHops: cfg.Settings.MaxHops,
-			Directory: cfg.Directory(), Policy: cfg.Policy, RateLimit: cfg.Settings.RateLimit,
-			Guard: taskGuard(tasks)},
+		Manager: &agent.Manager{Root: root, Home: home, Config: cfg, Tmux: tm, AwBin: d.AwBin,
+			LookPath: d.LookPath, PiHome: d.piHome(),
+			// D30: the same status mail from the watcher as the crash-loop notice.
+			Notify: func(_, subject, body string) error {
+				_, err := store.Send(&mail.Message{From: mail.Watcher, To: []string{mail.Human}, Kind: "status",
+					Subject: subject, Body: body})
+				return err
+			}},
+		Store: store,
 		Tasks: tasks,
 	}, nil
+}
+
+// piHome is the user's pi agent dir: $PI_CODING_AGENT_DIR, else ~/.pi/agent (D33).
+func (d Deps) piHome() string {
+	if h := d.Getenv("PI_CODING_AGENT_DIR"); h != "" {
+		return h
+	}
+	return filepath.Join(d.Getenv("HOME"), ".pi", "agent")
 }
 
 // socketFor gives each project its own tmux server, so agent names never collide across projects.

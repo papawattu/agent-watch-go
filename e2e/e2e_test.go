@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -469,4 +470,63 @@ func TestE2ETUI(t *testing.T) {
 		_, err := s.tmux("has-session", "-t", "tui")
 		return err != nil
 	})
+}
+
+// X10 (AC 6): a real pi agent reports idle, busy, then idle again through the generated extension.
+// Opt-in (AW_E2E_PI=1): it needs pi and a reachable model, and sends one short prompt to it.
+// Rule 29: this is the only test of the real pi event names; R9 covers the extension in node.
+func TestE2EPiStatus(t *testing.T) {
+	if testing.Short() || os.Getenv("AW_E2E_PI") == "" {
+		t.Skip("real pi test: set AW_E2E_PI=1 (needs pi and a reachable model)")
+	}
+	for _, prog := range []string{"tmux", "pi"} {
+		if _, err := exec.LookPath(prog); err != nil {
+			t.Skipf("%s not installed", prog)
+		}
+	}
+	model := os.Getenv("AW_E2E_PI_MODEL")
+	if model == "" {
+		model = "vllm/qwen3.8-27b"
+	}
+	// A private pi agent dir: the user's models.json (linked) and nothing else, so the user's pi
+	// packages don't load and the session isn't saved among theirs. Not parallel: it sets env.
+	home, _ := os.UserHomeDir()
+	src := filepath.Join(home, ".pi", "agent")
+	if d := os.Getenv("PI_CODING_AGENT_DIR"); d != "" {
+		src = d
+	}
+	agentDir := t.TempDir()
+	if err := os.Symlink(filepath.Join(src, "models.json"), filepath.Join(agentDir, "models.json")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+
+	p := &project{t: t, dir: t.TempDir()}
+	p.must("init")
+	persona := "---\nname: pib\nworkspace: main\nharnesses:\n  - runtime: pi\n    model: " + model + "\n---\nYou are {{.Agent}}. Answer briefly.\n"
+	os.WriteFile(filepath.Join(p.dir, ".aw", "personas", "pib.md"), []byte(persona), 0o644)
+	os.WriteFile(filepath.Join(p.dir, ".aw", "aw.toml"), []byte("[team]\npib = 1\n"), 0o644)
+	t.Cleanup(func() { p.aw("", "down") })
+	p.must("up", "--no-watch")
+
+	waitStatus := func(want string, limit time.Duration) {
+		t.Helper()
+		deadline := time.Now().Add(limit)
+		for time.Now().Before(deadline) {
+			if p.who()["pib"].Status == want {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		out, _ := p.aw("", "peek", "pib", "-n", "30")
+		t.Fatalf("pib never reported %q (now %q); pane:\n%s", want, p.who()["pib"].Status, out)
+	}
+	waitStatus("idle", 30*time.Second)
+	p.must("prompt", "pib", "Count from 1 to 40, one number per line, and nothing else.")
+	waitStatus("busy", 30*time.Second)
+	waitStatus("idle", 3*time.Minute)
+	out, _ := p.aw("", "peek", "pib", "-n", "60")
+	if !regexp.MustCompile(`(?m)^\s*39\s*$`).MatchString(out) { // a line of the answer, not the prompt
+		t.Fatalf("the answer never reached the pane:\n%s", out)
+	}
 }
