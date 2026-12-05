@@ -1,6 +1,7 @@
 package watch
 
 import (
+	"agent-watch/internal/agent"
 	"strings"
 	"testing"
 	"time"
@@ -514,5 +515,31 @@ func TestStaleTasks(t *testing.T) {
 	fx.tick()
 	if n := len(fx.inbox("orchestrator")); n != 2 {
 		t.Fatalf("stale again after a new update: %d", n)
+	}
+}
+
+// W1 (D90): sync moves are reported; a skip reason once until it changes.
+func TestWatchSyncReport(t *testing.T) {
+	fx := setup(t, "[team]\norchestrator = 1\n")
+	w := fx.w
+	reason := "uncommitted changes"
+	moved := ""
+	w.SyncQA = func() ([]agent.Sync, error) {
+		return []agent.Sync{{Agent: "qa", Moved: moved != "", To: moved, Skip: reason}}, nil
+	}
+	r := fx.tick()
+	if r.Synced["qa"] != "skipped: uncommitted changes" {
+		t.Fatalf("first: %+v", r.Synced)
+	}
+	if r := fx.tick(); len(r.Synced) != 0 {
+		t.Fatalf("the same reason again: %+v", r.Synced)
+	}
+	reason, moved = "", "abc1234567"
+	if r := fx.tick(); r.Synced["qa"] != "abc1234567" {
+		t.Fatalf("moved: %+v", r.Synced)
+	}
+	reason, moved = "uncommitted changes", ""
+	if r := fx.tick(); r.Synced["qa"] != "skipped: uncommitted changes" {
+		t.Fatalf("a reason after a move is new again: %+v", r.Synced)
 	}
 }

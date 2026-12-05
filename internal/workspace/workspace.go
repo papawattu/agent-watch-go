@@ -211,3 +211,37 @@ func Merge(dir, branch, msg string) (conflicts []string, err error) {
 	}
 	return conflicts, nil
 }
+
+// FastForward moves dir, which must be on branch and clean, to ref if that is a fast-forward (D89).
+// It returns the new head if it moved, or why it didn't ("" = already up to date or ahead).
+func FastForward(dir, branch, ref string) (to, skip string, err error) {
+	if br, err := Branch(dir); err != nil {
+		return "", "", err
+	} else if br != branch {
+		if br == "" {
+			br = "a detached HEAD"
+		}
+		return "", fmt.Sprintf("it's on %s, not %s", br, branch), nil
+	}
+	target, err := Head(dir, ref)
+	if err != nil {
+		return "", "", err
+	}
+	head, err := Head(dir, "HEAD")
+	if err != nil {
+		return "", "", err
+	}
+	if _, err := run(dir, "merge-base", "--is-ancestor", target, head); err == nil {
+		return "", "", nil // already there (or ahead with nothing new to take)
+	}
+	if _, err := run(dir, "merge-base", "--is-ancestor", head, target); err != nil {
+		return "", "it has commits of its own that aren't on " + ref, nil
+	}
+	if err := Clean(dir); err != nil {
+		return "", "it has uncommitted changes", nil
+	}
+	if _, err := run(dir, "merge", "-q", "--ff-only", target); err != nil {
+		return "", "", err
+	}
+	return target, "", nil
+}

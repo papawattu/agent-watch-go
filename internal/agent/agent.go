@@ -743,3 +743,33 @@ func (m *Manager) StopWatcher() (bool, error) {
 	}
 	return true, m.Tmux.Kill(tmux.WatcherSession)
 }
+
+// Sync is what SyncQA did with one qa worktree (D89).
+type Sync struct {
+	Agent string
+	Moved bool
+	To    string // the commit it moved to
+	Skip  string // why it wasn't moved; "" = moved or already up to date
+}
+
+// SyncQA fast-forwards each existing qa worktree to the integration branch, when it's on its
+// base branch, clean, and has no commits of its own (D89). Other worktrees are never touched.
+func (m *Manager) SyncQA() ([]Sync, error) {
+	var out []Sync
+	for i := range m.Config.Agents {
+		a := &m.Config.Agents[i]
+		if a.Persona.Workspace != "worktree" || !a.Persona.Has("qa") {
+			continue
+		}
+		dir := filepath.Join(m.Home, "worktrees", a.Name)
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+			continue
+		}
+		to, skip, err := workspace.FastForward(dir, m.branch(a), m.Config.Settings.IntegrationBranch)
+		if err != nil {
+			return out, fmt.Errorf("%s: %w", a.Name, err)
+		}
+		out = append(out, Sync{Agent: a.Name, Moved: to != "", To: to, Skip: skip})
+	}
+	return out, nil
+}

@@ -61,6 +61,9 @@ type Watcher struct {
 	DailyBudget float64                      // USD per local day, 0 = off
 	BurnAlert   int                          // tokens per minute per agent, 0 = off
 	BurnFor     time.Duration                // how long above BurnAlert before mailing; 0 = 5m
+
+	// SyncQA fast-forwards qa worktrees (D90); nil = off.
+	SyncQA func() ([]agent.Sync, error)
 }
 
 // Alert is a stuck agent the watcher has told the human about (D53).
@@ -104,6 +107,7 @@ var (
 
 // Report says what one Tick did.
 type Report struct {
+	Synced     map[string]string   // qa worktrees moved (the commit) or newly skipped ("skipped: why") (D90)
 	Scheduled  []string            // crashed, restart scheduled
 	Restarted  []string            // restarted this pass
 	Failed     []string            // crashed too often, given up (reported once)
@@ -124,6 +128,7 @@ type agentState struct {
 	Crashes   []time.Time `json:"crashes,omitempty"`
 	Reported  []string    `json:"reported_writes,omitempty"` // writes violations already mailed (D18)
 	RestartAt time.Time   `json:"restart_at,omitempty"`
+	SyncSkip  string      `json:"sync_skip,omitempty"` // the last qa sync skip reason reported (D90)
 	Failed    bool        `json:"failed,omitempty"`
 	Nudged    []string    `json:"nudged,omitempty"` // IDs of unread messages already nudged
 
@@ -183,7 +188,7 @@ func (w *Watcher) window() time.Duration {
 
 // Tick runs one supervision and nudge pass.
 func (w *Watcher) Tick() (Report, error) {
-	r := Report{Nudged: map[string]int{}, Violations: map[string][]string{}, Kicked: map[string]string{},
+	r := Report{Synced: map[string]string{}, Nudged: map[string]int{}, Violations: map[string][]string{}, Kicked: map[string]string{},
 		Worked: map[string]string{}, Alerted: map[string]string{}}
 	st, err := w.load()
 	if err != nil {
@@ -194,6 +199,9 @@ func (w *Watcher) Tick() (Report, error) {
 		return r, err
 	}
 	now := w.Now()
+	if err := w.syncQA(st, &r); err != nil {
+		return r, err
+	}
 	var tasks []*task.Task
 	if w.Tasks != nil {
 		if tasks, err = w.Tasks(); err != nil {
@@ -900,4 +908,29 @@ func (w *Watcher) save(st *state) error {
 		return err
 	}
 	return os.Rename(tmp, w.StateFile)
+}
+
+// syncQA fast-forwards qa worktrees, reporting moves and each new skip reason once (D90).
+func (w *Watcher) syncQA(st *state, r *Report) error {
+	if w.SyncQA == nil {
+		return nil
+	}
+	syncs, err := w.SyncQA()
+	if err != nil {
+		return fmt.Errorf("qa sync: %w", err)
+	}
+	for _, s := range syncs {
+		as := st.agent(s.Agent)
+		switch {
+		case s.Moved:
+			r.Synced[s.Agent] = s.To
+			as.SyncSkip = ""
+		case s.Skip != "" && s.Skip != as.SyncSkip:
+			r.Synced[s.Agent] = "skipped: " + s.Skip
+			as.SyncSkip = s.Skip
+		case s.Skip == "":
+			as.SyncSkip = ""
+		}
+	}
+	return nil
 }

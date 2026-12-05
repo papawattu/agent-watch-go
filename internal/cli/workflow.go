@@ -133,6 +133,7 @@ func mergeCmd(d Deps) *cobra.Command {
 				return fmt.Errorf("not merged: conflict in %s. Sent back to %s as changes-requested", strings.Join(conflicts, ", "), t.Owner)
 			}
 			head, _ := workspace.Head(p.Root, "HEAD")
+			notes := syncNotes(p, integ) // D90
 			to := append(p.holders("task.manage"), p.holders("qa")...)
 			if len(to) == 0 {
 				to = []string{mail.Human}
@@ -143,10 +144,11 @@ func mergeCmd(d Deps) *cobra.Command {
 			}
 			if _, err := p.Store.Send(&mail.Message{From: me, To: to, Cc: cc, Kind: "merged", Task: t.ID,
 				Subject: fmt.Sprintf("%s merged into %s", t.ID, integ),
-				Body:    fmt.Sprintf("%s (%s) is merged into %s as %.10s. Ready for QA.\n", t.ID, t.Branch, integ, head)}); err != nil {
+				Body:    fmt.Sprintf("%s (%s) is merged into %s as %.10s. Ready for QA.\n", t.ID, t.Branch, integ, head) + notes}); err != nil {
 				return fmt.Errorf("merged %s into %s, but the merged mail failed: %w", t.ID, integ, err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "merged %s into %s (%.10s); told %s\n", t.ID, integ, head, strings.Join(append(to, cc...), ", "))
+			fmt.Fprint(cmd.OutOrStdout(), notes)
 			return nil
 		},
 	}
@@ -181,4 +183,22 @@ func checkCmd(d Deps) *cobra.Command {
 			return fmt.Errorf("%d file(s) changed outside their writes globs", n)
 		},
 	}
+}
+
+// syncNotes fast-forwards the qa worktrees after a merge and says what happened, one line each (D90).
+func syncNotes(p *project, integ string) string {
+	syncs, err := p.Manager.SyncQA()
+	var b strings.Builder
+	for _, s := range syncs {
+		switch {
+		case s.Moved:
+			fmt.Fprintf(&b, "%s's worktree is now at %.10s.\n", s.Agent, s.To)
+		case s.Skip != "":
+			fmt.Fprintf(&b, "%s's worktree wasn't updated: %s. Run `git merge --ff-only %s` there when it's free.\n", s.Agent, s.Skip, integ)
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(&b, "Updating the qa worktrees failed: %v\n", err)
+	}
+	return b.String()
 }

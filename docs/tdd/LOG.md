@@ -2179,3 +2179,65 @@ PLAN §7.3 and §7.4.
 ### Retro
 - When testing a bound, use the first value past it, not a far one (`4`, not `9`): the far one passes off-by-one mutants. This is rule 45.
 - Adding a field to a struct that has positional literals spreads changes across files. Prefer a side map keyed by the existing identity.
+
+---
+
+## Cycle 20: qa's worktree follows the integration branch
+
+PLAN §5: "The watcher fast-forwards it to the integration branch after each merge, so qa always tests what was actually merged."
+
+The qa persona says to `git pull`, but `aw/qa/base` has no upstream, so that command fails today.
+
+### Decisions made while planning
+- **D89 Sync:**
+  - For every agent whose persona has `qa` and a worktree that exists, aw fast-forwards the worktree to the integration branch's head.
+  - Only when:
+    - it's on its own `aw/<name>/base` branch;
+    - it has no uncommitted changes to tracked files;
+    - the move is a fast-forward.
+  - Otherwise it leaves the worktree alone and gives the reason. qa might be mid-check, have its own commits, or be on another branch; aw never resets someone's work.
+  - A worktree already at or ahead of the head is "up to date" and isn't reported.
+- **D90 When:**
+  - `aw merge` syncs right after a merge. Its output and the merged mail say "your worktree is now at X" or why it isn't.
+  - The watcher also syncs on every tick, which catches merges done outside aw. It reports the moves, and reports a skip reason only when that reason changes (the reason is in its state, so a dirty worktree isn't reported every tick). Nothing is mailed from the watcher.
+- **D91 The qa persona's text** changes from "Run `git pull`" to "aw fast-forwards it after each merge; if it can't (uncommitted changes or commits of your own), the merged mail says why".
+
+### Plan
+- **Q1:** `aw merge` with a clean qa worktree on base moves it to main's head. The output names qa, and qa's merged mail says the worktree was updated.
+- **Q2:**
+  - A dirty qa worktree is not moved; the merge still succeeds, and the output and mail say "uncommitted".
+  - A qa worktree on another branch is not moved, and the reason names the branch.
+  - A qa base with a commit of its own is not moved: "commits of its own".
+- **Q3 (rule 37):** the builder's worktree is never moved by the sync.
+- **Q4:** `aw watch --once` after a plain `git merge` on main moves qa and prints `synced qa`. A second tick prints nothing new.
+- **W1:** the watcher reports the skip reason once, until it changes (fake SyncQA).
+
+### Red
+- Q1, Q2 (×3), Q4 and W1 all failed on assertions against the stubs. That includes the output check on all three Q2 subtests.
+- W1 first failed to compile (a missing import in the test). That was fixed before the real red run.
+
+### Green
+- **`workspace.FastForward(dir, branch, ref)`** checks, in order:
+  - it's on the branch, else "it's on X";
+  - it's already up to date or ahead;
+  - it has no commits of its own;
+  - it's clean;
+  - then it runs `merge --ff-only`.
+- **`agent.Manager.SyncQA`** runs over existing worktrees of personas with `qa`.
+- **`aw merge`:**
+  - `syncNotes` runs after a merge;
+  - the notes go into the merged mail's body and the command's output;
+  - a sync error is reported there, and doesn't fail the merge.
+- **Watcher:**
+  - The watcher's `SyncQA` hook runs on every tick, before the agent loop.
+  - `agentState.SyncSkip` makes a skip reason print once until it changes. A move, or an up-to-date result, clears it.
+  - `aw watch` prints `synced qa's worktree to X` or `not syncing ...`.
+- **The qa persona text no longer says `git pull`** (D91).
+
+### Mutation spot-checks
+- **Caught:** the clean check, the branch check, the qa-only filter, once-per-reason, and reset-on-move.
+- **qa-only was missed at first.** The only non-qa worktree in Q1 was the builder's, on its task branch, so the branch check protected it anyway. Q1 now has builder-2's worktree clean on its base and behind main. That is rule 37 again: the "other data" has to be data the code would otherwise act on.
+
+### Known limitations
+- **A project whose `.aw/personas/qa.md` was copied by `aw init` keeps the old `git pull` line** until it's edited (`e` on `:personas`).
+- **Watcher sync output goes only to `aw watch`'s pane.** Nothing is mailed, because a skip there means qa is busy, and the next merge's mail says it anyway.

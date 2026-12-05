@@ -5,6 +5,7 @@ import (
 	"io"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -34,6 +35,7 @@ func (p *project) watcher(d Deps) *watch.Watcher {
 		WaitingAlert: s.WaitingAlert.D,
 		TaskStale:    s.TaskStale.D,
 		WakeLog:      p.wakeLog(),
+		SyncQA:       p.Manager.SyncQA,
 		Usage:        p.usageFeed(d),
 		DailyBudget:  s.DailyBudget,
 		BurnAlert:    s.BurnAlert,
@@ -69,6 +71,13 @@ func watcherCommand(d Deps) string {
 }
 
 func printReport(w io.Writer, r watch.Report) {
+	for _, a := range sortedKeys(r.Synced) {
+		if v := r.Synced[a]; strings.HasPrefix(v, "skipped: ") {
+			fmt.Fprintf(w, "not syncing %s's worktree: %s\n", a, strings.TrimPrefix(v, "skipped: "))
+		} else {
+			fmt.Fprintf(w, "synced %s's worktree to %.10s\n", a, v)
+		}
+	}
 	for _, a := range r.Scheduled {
 		fmt.Fprintf(w, "crashed: will restart %s after backoff\n", a)
 	}
