@@ -4,6 +4,7 @@ Runs a team of coding agents (product-owner, orchestrator, architect, builders, 
 
 ```sh
 make build            # bin/aw (needs Go 1.24+; the Makefile uses /usr/local/go/bin)
+make install          # build and put aw in ~/.local/bin (BINDIR=... to change)
 cd your-project
 aw init               # .aw/aw.toml + .aw/personas/*.md
 aw up                 # start the team + watcher (builder/reviewer/qa need a git repo with a commit)
