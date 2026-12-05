@@ -138,6 +138,15 @@ func (f *fake) Thread(box, id string) (string, error) {
 	return f.texts[k], nil
 }
 
+func (f *fake) PlanTask(name, id string) error {
+	f.calls = append(f.calls, "plantask "+name+" "+id)
+	return f.actErr
+}
+func (f *fake) PlanFile(path string) (string, error) {
+	f.calls = append(f.calls, "planfile "+path)
+	return "# " + path + "\nthe whole plan", nil
+}
+
 func (f *fake) count(prefix string) int {
 	n := 0
 	for _, c := range f.calls {

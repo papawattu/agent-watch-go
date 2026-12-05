@@ -24,6 +24,11 @@ aw task assign T-1 builder-1 --reviewer reviewer   # also mails builder-1
 aw task list         # or: aw task show T-1, aw task mine (as an agent)
                      # agents move tasks by mail: aw mail send reviewer --kind review-request --task T-1
                      # builder: aw task start T-1 (branch aw/builder-1/T-1); reviewer: aw review checkout T-1
+aw plan list         # plans found in the project (PLAN*.md and anything with slices, phases or a
+                     #   backlog), status and slices done; aw plan show PLAN-BETA; TUI :plans, :backlog
+aw plan task PLAN-BETA B1   # a task from a slice, linked by --spec docs/PLAN-BETA.md#b1 (task.manage)
+aw backlog --kind decision  # deferred, decision, risk, limitation items across every plan
+                     #   (skip files with [settings] plans_exclude = ["docs/REVIEW-*"])
 aw merge T-1         # devops: merge an approved task (conflicts go back to the builder)
 aw check             # files agents changed outside their persona's writes
 aw watch --once       # one watcher pass: restart crashed agents, start new sessions with a kickoff line,

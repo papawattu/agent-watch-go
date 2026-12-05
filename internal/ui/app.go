@@ -356,7 +356,7 @@ func (a *App) setFilter(t *tableView, f string) bool {
 }
 
 // commands are what : completes (D38); aliases still run but aren't offered.
-var commands = []string{"agents", "tasks", "mail", "inbox", "threads", "log", "quit"}
+var commands = []string{"agents", "tasks", "mail", "inbox", "threads", "log", "plans", "backlog", "quit"}
 
 // complete is tab in : (D38): a command name, or a mailbox after "mail ".
 func (a *App) complete() {
@@ -425,6 +425,10 @@ func (a *App) run(line string) tea.Cmd {
 		v = newTable(threadsRes, "", "")
 	case "log":
 		v = newTable(logRes, "", "")
+	case "plans", "pl":
+		v = newTable(plansRes, "", "")
+	case "backlog", "bl":
+		v = newTable(backlogRes, "", "")
 	default:
 		a.flashError(fmt.Sprintf("unknown command %q", f[0]))
 		return nil

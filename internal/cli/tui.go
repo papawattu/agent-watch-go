@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"agent-watch/internal/agent"
 	"agent-watch/internal/mail"
+	"agent-watch/internal/plan"
 	"agent-watch/internal/task"
 	"agent-watch/internal/tmux"
 	"agent-watch/internal/ui"
@@ -22,8 +24,9 @@ import (
 
 // tuiBackend is the real ui.Backend, built on the loaded project (D21).
 type tuiBackend struct {
-	d Deps
-	p *project
+	d     Deps
+	p     *project
+	plans *plan.Scanner // kept, so its mtime cache spans refreshes (D64)
 }
 
 // newTUIBackend loads the project once; the TUI then reads it through the backend.
@@ -32,7 +35,7 @@ func newTUIBackend(d Deps) (*tuiBackend, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &tuiBackend{d: d, p: p}, nil
+	return &tuiBackend{d: d, p: p, plans: &plan.Scanner{Root: p.Root, Exclude: p.Config.Settings.PlansExclude, Now: d.Now}}, nil
 }
 
 // boxes are the mailboxes the TUI lists: every agent's and the human's.
@@ -55,6 +58,9 @@ func (b *tuiBackend) Load() (ui.Snapshot, error) {
 		return s, err
 	}
 	s.Tasks = tasks
+	if s.Plans, err = b.plans.Scan(); err != nil {
+		return s, err
+	}
 	sts, err := p.Manager.Status()
 	if err != nil {
 		return s, err
@@ -363,4 +369,24 @@ func tuiCmd(d Deps) *cobra.Command {
 			return err
 		},
 	}
+}
+
+func (b *tuiBackend) PlanTask(name, id string) error {
+	_, err := planTask(b.p, mail.Human, name, id)
+	return err
+}
+
+// PlanFile reads a plan by its path relative to the project root; only listed plans are read.
+func (b *tuiBackend) PlanFile(rel string) (string, error) {
+	ps, err := b.plans.Scan()
+	if err != nil {
+		return "", err
+	}
+	for _, pl := range ps {
+		if pl.Path == rel {
+			raw, err := os.ReadFile(filepath.Join(b.p.Root, filepath.FromSlash(rel)))
+			return string(raw), err
+		}
+	}
+	return "", fmt.Errorf("no plan %s", rel)
 }

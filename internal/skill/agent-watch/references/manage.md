@@ -7,6 +7,12 @@ aw task block T-n -m "why"                          # and aw task unblock T-n
 aw task close T-n -m "why"                          # stop it without finishing it
 ```
 
+## Working from the plan
+- `aw plan list`: the project's plans (PLAN*.md and the like), their status, and slices done out of the total.
+- `aw plan show PLAN-BETA`: a plan's slices, with the task linked to each.
+- `aw plan task PLAN-BETA B1`: make the task for a slice. Its title, text and link (`--spec docs/PLAN-BETA.md#b1`) come from the plan, so progress shows up in the plan. Assign it as usual.
+- `aw backlog [--kind decision]`: deferred work, open owner decisions, risks and known limitations across every plan.
+
 ## Watching the team
 - `aw who`: agents, status (idle, busy, waiting, and alerts such as `stalled 25m`), unread mail.
 - `aw task list`, `aw task list --state blocked`.

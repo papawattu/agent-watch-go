@@ -32,6 +32,8 @@ type Settings struct {
 	StallCheck   Duration `toml:"stall_check"`   // how often screens are captured for that
 	WaitingAlert Duration `toml:"waiting_alert"` // at a permission prompt this long = tell the human
 	TaskStale    Duration `toml:"task_stale"`    // an open, unblocked task unchanged this long = tell the orchestrator
+
+	PlansExclude []string `toml:"plans_exclude"` // globs (relative to the project root) the plan views skip
 }
 
 // Duration is a time.Duration written as a Go duration string ("3m") in aw.toml.

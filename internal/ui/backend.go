@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"time"
 
+	"agent-watch/internal/plan"
 	"agent-watch/internal/task"
 )
 
@@ -39,6 +40,7 @@ type Snapshot struct {
 	Tasks     []*task.Task
 	Mail      []MailRow
 	WatcherUp bool
+	Plans     []*plan.Plan // plan and backlog documents (D64)
 }
 
 // Backend is the TUI's only way to read or change anything.
@@ -70,6 +72,9 @@ type Backend interface {
 	// Thread is the conversation of message id: box's view (inbox and sent), or with box ""
 	// the whole conversation across every mailbox (D42).
 	Thread(box, id string) (string, error)
+	// PlanTask makes a task from a plan's slice, as the human (D66). PlanFile is a plan's text.
+	PlanTask(plan, slice string) error
+	PlanFile(path string) (string, error)
 }
 
 // Outgoing is a new message from the human.

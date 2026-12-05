@@ -1,6 +1,6 @@
 # Spec: plan and backlog views from PLAN*.md files
 
-**Status:** draft. The open decisions (Q1–Q5) need the human's answers. Author: Claude, 2026-12-05.
+**Status:** decided by the human (2026-12-05), see Decisions. Author: Claude. Built in cycle 15.
 
 ## Problem
 
@@ -27,8 +27,8 @@ The parser is deliberately forgiving. Anything it doesn't recognise is kept as p
 
 ## Scope (proposed)
 
-### 1. Finding plans
-- Files matching `PLAN*.md` at the project root and in `docs/`, set by `[plans] globs` in `aw.toml` (default `["PLAN*.md", "docs/PLAN*.md"]`). `.samples/` and worktrees are never searched.
+### 1. Finding plans (Q3)
+- Every `*.md` in the project, skipping hidden and vendored directories (`node_modules`, `vendor`) and `[plans] exclude` globs. A file is listed when its name contains `plan` or `backlog` (any case), or it has slices, phases or backlog-like sections.
 
 ### 2. `:plans` view in `aw tui`
 - **One row per file:** NAME (`PLAN-BETA`), TITLE, STATUS (the status phrase, coloured: planned grey, accepted/approved cyan, in progress green, done/released dim), SLICES (`6`, or `4/6` when tasks are linked, see §4), DECISIONS (open count), UPDATED (git commit time of the file).
@@ -63,7 +63,14 @@ The parser is deliberately forgiving. Anything it doesn't recognise is kept as p
 6. `aw plan list --json` and `aw backlog --json` hold the same rows as the views.
 7. The views refresh when a plan file changes (mtime check on the existing tick).
 
-## Open decisions (for the human)
+## Decisions (human, 2026-12-05)
+- **Q1:** both TUI views and the CLI ("1 bit", read as "both").
+- **Q2:** track slice progress through linked aw tasks (`--spec <file>#<id>`).
+- **Q3:** any markdown that looks like a plan or a backlog, not only `PLAN*.md`. A file counts by its name (`plan` or `backlog` in it) or by its headings (slices, phases, or backlog-like sections). Hidden directories (`.git`, `.aw`, `.samples`) and vendored ones are skipped. `[plans] exclude` drops more.
+- **Q4:** yes. Risks count, and so do TDD logs' "Known limitations (backlog)" sections.
+- **Q5:** the human and the orchestrator (`task.manage`) can turn a slice into a task.
+
+## The questions as asked
 - **Q1. Where:** both TUI views and the CLI (proposed), or only the TUI?
 - **Q2. Slice progress:** link aw tasks to slices with `--spec <file>#<id>` (proposed), or show only what the file itself says?
 - **Q3. Which files:** root and `docs/` `PLAN*.md` (proposed), or do you also want other plan-like docs (`*-PLAN.md`, such as coxswain's `CLI-PLAN.md`)?

@@ -1648,3 +1648,123 @@ Spec: [keep-agents-working](../specs/keep-agents-working.md) §5, with Q4 decide
 ### Known limitations (backlog)
 - A real pi session loading the skill is unverified (see Green). Add an opt-in `AW_E2E_PI` case.
 - Agents started before cycle 14 get the skill only when they restart.
+
+---
+
+## Cycle 15: plan and backlog views
+
+Spec: [plan-backlog-view](../specs/plan-backlog-view.md). The human decided on 2026-12-05: TUI and CLI, slice progress from linked tasks, anything that looks like a plan or backlog, risks and TDD backlogs count, and the human and the orchestrator can turn a slice into a task.
+
+### Decisions made while planning (before any tests)
+- **D62 `internal/plan` parses forgivingly.**
+  - **Title:** the first `# ` line, else the file name.
+  - **Status:** `**Status…:**`, optionally in a `>` quote, within the first 15 lines. The phrase runs up to the first `. `, ` (`, `,` or `;`, at most 40 characters.
+  - **Slices:** `### <ID>. <title>`, where an ID is 1–3 capitals, digits, an optional lowercase letter, `.n` and `-word` (`B1`, `P5a`, `A0.1`, `A1-defects`). **Phases:** `## Phase <n>: <title>`.
+  - **Markers** come from the slice heading: `Needs **D59**` gives `needs D59`, `DROPPED` gives `dropped`, `(only if` gives `conditional`, and `(docs only` gives `docs only`. They're removed from the title.
+  - A slice's text runs to the next heading of the same or a higher level.
+- **D63 Backlog sections, by heading words:**
+  - *deferred*: "deferred".
+  - *limitation*: "known limitations", "backlog".
+  - *decision*: "owner decisions", "decisions needed", "open decisions", "questions", "assumptions to confirm".
+  - *risk*: "risks".
+
+  Items are the section's top-level bullets, numbered lines and table body rows. Nested lines are kept in the item's full text. REF is the first `D|R|I|Q|AC<n>` in it.
+- **D64 Discovery** walks every `*.md` under the root, skipping hidden directories, `node_modules`, `vendor` and `[plans] exclude` globs.
+  - A file is listed when its name contains `plan` or `backlog` (any case), or it has slices, phases or backlog items.
+  - KIND is `plan` when it has slices or phases, or `plan` in its name; otherwise `backlog`.
+  - NAME is the base name without `.md`, or the relative path when two files share a base name.
+  - Results are cached by path and mtime, and the tree is walked at most every 2s.
+- **D65 Linking:** a task whose `spec` is `<rel path>#<id>` (case-insensitive) is linked to that slice. Progress is done (accepted or closed) out of the slice count. A phase can't be linked. Its ID has a space in it, so `n` is offered on slices only.
+- **D66 Making a task from a slice:**
+  - `aw plan task <plan> <id>` creates the task with the title `<ID>. <title>`, the slice's text (at most 4000 characters) and the spec `<path>#<id>`.
+  - It's allowed for the human and for `task.manage` holders. Anyone else is refused, and no task is made (rule 25).
+  - It's refused if the slice already has an open linked task.
+  - The TUI's `n` asks first, then calls the same code.
+- **D67 UPDATED is the file's mtime**, not its git commit time: the spec said git, but that means one git call per file per scan.
+
+### Plan
+- **P1 PLAN-BETA (fixture copied from coxswain):**
+  - The title, and the status `accepted`.
+  - Slices B1–B6. B1's title is `Checkpoints (PLAN.md Phase 3, part 1)`, its markers `needs D59`, and its text includes its first paragraph and stops before `### B2`.
+  - The `deferred` and `decision` items equal the bullets in those sections.
+- **P2 PLAN-PHASE7:**
+  - K1 has `dropped` and a title without "DROPPED".
+  - J2 has `conditional`, and J0 has `docs only`.
+- **P3 PLAN-PHASE9-ADOPTION:**
+  - The status is `PLANNED — not started`.
+  - The IDs are A0, A0.1, A1, A1-defects, A2 and A3.
+  - "Assumptions to confirm (open)" gives `decision` items with refs (`D140`).
+- **P4 coxswain PLAN.md:** nine phases (`Phase 0`…`Phase 8`) and its `risk` items. "Decisions already made" isn't a decision section.
+- **P5 agent-watch LOG excerpt:** the "Known limitations (backlog)" bullets are `limitation` items, including the nested ones, and it is listed as `backlog` kind.
+- **P6 Discovery:**
+  - These are listed: `docs/PLAN-X.md`, `BACKLOG.md` (by name) and `docs/design.md` (by its `## Risks`).
+  - These aren't: `docs/notes.md`, `.samples/PLAN.md` (hidden dir), `node_modules/a/PLAN.md`, and an excluded `docs/old/PLAN-OLD.md`.
+  - Two `PLAN.md` files get path names.
+  - A file with no title or sections lists with its file name and never errors.
+- **P7 Cache:** a second scan within 2s re-reads nothing. A changed mtime is re-parsed.
+- **P8 Linking (rule 37):** tasks link with specs `docs/PLAN-BETA.md#b1` (accepted) and `docs/plan-beta.md#B2` (in-progress). A task for `docs/PLAN-ALPHA.md#b1` must not count. The result is B1 accepted, B2 in-progress, and progress 1/6.
+- **C1 `aw plan list`:**
+  - Shows NAME, KIND, STATUS, SLICES `done/total`, DECISIONS and PATH. `--json` has the same rows.
+  - `aw plan show PLAN-BETA` lists the slices with markers and tasks. An unknown name is an error naming it.
+- **C2 `aw backlog [--kind decision] [--plan PLAN-BETA] [--json]`.**
+- **C3 `aw plan task PLAN-BETA B1`:**
+  - The orchestrator and the human can, and the task has the spec, title and body. A builder is refused (`task.manage`), and no task file appears.
+  - A second time is refused, naming the open task. An unknown slice is refused.
+- **U1 `:plans`/`:pl`:**
+  - Rows and columns from the snapshot.
+  - `enter` opens the plan's slices, scoped to its path. `d` shows the file text.
+  - `enter` on a slice shows its text.
+  - `n` asks `Make a task from PLAN-BETA B1?`. `n` cancels (nothing called), and `y` calls `PlanTask` once.
+- **U2 `:backlog`/`:bl`:** rows with KIND, PLAN, TEXT and REF. `/` filters, and `enter` shows the full text.
+- **U3** `:` completion offers `plans` and `backlog`, and help lists the new keys.
+- **U4 Backend:** `Load` fills `Plans` from the project root, and `PlanTask` acts as the human.
+- **Fixture notes:**
+  - The plan fixtures are copies of coxswain's real files (the human's own project) in `internal/plan/testdata/`.
+  - The CLI tests write a small `docs/PLAN-BETA.md` into the temp project.
+  - The UI tests use a fake `Snapshot.Plans`.
+- **Existing tests touched (rule 38, a whole-repo grep):** `commands` completion (V-tests on `:` completion list the commands), and the help golden if it lists the commands.
+- **Mutation targets:**
+  - the marker regexp (P1)
+  - the ID suffix pattern (P3)
+  - hidden-dir skip (P6)
+  - case-insensitive link (P8)
+  - the capability check on `plan task` (C3)
+  - the duplicate-task check (C3)
+  - the cache time check (P7)
+
+### Red
+- `internal/plan`: P1–P8 compiled against stubs, and all 8 failed on assertions (rule 30).
+- CLI: C1–C3 against stub commands; 3 failures on assertions.
+- UI: U1–U3 against the `PlanTask`/`PlanFile` backend methods (the fake records them), with the views missing: 4 failures on assertions.
+
+### Green
+- `internal/plan`: `Parse` (headings outside code fences, status phrase, slices, phases, markers, backlog sections) and `Scanner` (walk, skip, exclude, mtime and size cache, 2s rescan, names).
+- CLI `plan.go`: `planTask` is shared by `aw plan task` and the TUI backend. It does the capability check first, then the duplicate check, before anything is written.
+- UI `plans.go`: `plansRes`, `slicesRes` (scoped by plan name) and `backlogRes`, plus the `:plans`/`:pl` and `:backlog`/`:bl` commands. The TUI backend keeps one `Scanner`, so the cache spans refreshes.
+- **U1 test fix:** U1's fixture links T-9 (in progress) to B1. The view rightly refused `n` on B1 without asking, so the test now checks that refusal and asks on B2.
+- **D68 (real data, after green):** `aw plan list` in coxswain listed all 60 REVIEW docs as plans (their `### D10.` findings looked like slices), gave AGENTS.md eleven "decisions", and showed PLAN-AGENT-ADAPTERS with 0 slices.
+  - A `### ID.` heading is a slice only under a `##` heading that names slices or phases.
+  - Section names (and that parent) are matched only before any "(".
+  - Table rows in a slices section are slices: the first cell holding an ID gives it. The title is the rest of that cell, else the first sentence of the next cell.
+  - New fixtures, copied from coxswain: PLAN-AGENT-ADAPTERS, PLAN-STANDARD-AGENT-RUNTIME, REVIEW-PHASE0-R4 and AGENTS.md. Tests P9 and P10 failed first, then passed.
+- **Deviation:** the spec's `[plans] exclude` is `[settings] plans_exclude`, so as not to add a new table for one key.
+
+### Mutation spot-checks (all caught)
+- **Plan parser:**
+  - the ID suffix (P3)
+  - the hidden-dir skip (P6)
+  - the case-insensitive link (P8)
+  - the cache time (P7)
+  - the needs marker (P1)
+  - the section "(" cut, the slices parent, and the next-cell title (P9, P10)
+- **CLI:** the capability check, the duplicate check, and `--kind`.
+- **UI:** the phase guard, the open-task guard, and completion.
+
+### Retro
+- **Real files found what the fixtures didn't.** Every fixture was a true plan, so nothing tested look-alikes. That's rule 41: for a parser of the human's own documents, run it on the whole real corpus before calling it done, and turn each surprise into a fixture.
+- Plain section-keyword matching is too greedy on prose headings. Matching before the bracket was the smallest fix that held on 150 coxswain files.
+
+### Known limitations (backlog)
+- coxswain REVIEW docs with real "Questions for the owner" sections are still listed as backlog sources. Decided rows inside bullet lists aren't recognised (only the word "decided"). `plans_exclude` is the way out.
+- There's no `o` to open `$EDITOR` at a slice (in the spec). UPDATED is the mtime, not the git time (D67).
+- The slices table has no sort keys, and backlog rows can't be turned into tasks (only slices can).
