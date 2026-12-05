@@ -2,6 +2,8 @@
 package agent
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +11,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"agent-watch/internal/config"
@@ -242,7 +246,7 @@ func (m *Manager) Spawn(name string) error {
 func (m *Manager) prepare(a *config.Agent, ws string) (runtime.Launch, Effective, error) {
 	fail := func(err error) (runtime.Launch, Effective, error) { return runtime.Launch{}, Effective{}, err }
 	promptFile := filepath.Join(m.Home, "prompts", a.Name+".md")
-	prompt, err := a.Persona.Render(persona.Vars{
+	vars := persona.Vars{
 		Agent:        a.Name,
 		Persona:      a.Persona.Name,
 		Project:      m.Config.Settings.Project,
@@ -250,7 +254,12 @@ func (m *Manager) prepare(a *config.Agent, ws string) (runtime.Launch, Effective
 		MailProtocol: persona.MailProtocol(),
 		Workspace:    ws,
 		Branch:       m.branch(a),
-	})
+	}
+	prompt, err := a.Persona.Render(vars)
+	if err != nil {
+		return fail(err)
+	}
+	session, err := m.newSession(a, vars, promptFile)
 	if err != nil {
 		return fail(err)
 	}
@@ -294,6 +303,12 @@ func (m *Manager) prepare(a *config.Agent, ws string) (runtime.Launch, Effective
 		return fail(err)
 	}
 	if err := writeFile(m.harnessFile(a.Name), record); err != nil {
+		return fail(err)
+	}
+	if record, err = json.MarshalIndent(session, "", "  "); err != nil {
+		return fail(err)
+	}
+	if err := writeFile(m.sessionFile(a.Name), record); err != nil {
 		return fail(err)
 	}
 	env := map[string]string{"AW_AGENT": a.Name, "AW_PERSONA": a.Persona.Name, "AW_HOME": m.Home}
@@ -533,6 +548,76 @@ func (m *Manager) Stop(name string) error {
 	}
 	m.clearHookStatus(name)
 	return nil
+}
+
+// HookStatusStamp is HookStatus plus a marker that changes on every report (D50). The marker
+// is only compared with an earlier one, never with a clock.
+func (m *Manager) HookStatusStamp(name string) (status, stamp string) {
+	fi, err := os.Stat(m.statusFile(name))
+	if err != nil {
+		return "", ""
+	}
+	// SetHookStatus renames a new file into place, so the inode changes even when two reports
+	// share a timestamp.
+	stamp = strconv.FormatInt(fi.ModTime().UnixNano(), 10)
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		stamp += "." + strconv.FormatUint(st.Ino, 10)
+	}
+	return m.HookStatus(name), stamp
+}
+
+// Session is one start of an agent: a fresh id and the lines the watcher types first (D46).
+type Session struct {
+	ID      string `json:"id"`
+	Kickoff string `json:"kickoff,omitempty"` // first start
+	Restart string `json:"restart,omitempty"` // any later start
+}
+
+// Session returns the agent's current session, or the zero Session if it never started.
+func (m *Manager) Session(name string) (Session, error) {
+	var s Session
+	b, err := os.ReadFile(m.sessionFile(name))
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return s, err
+	}
+	if err := json.Unmarshal(b, &s); err != nil {
+		return s, fmt.Errorf("%s: %w", m.sessionFile(name), err)
+	}
+	return s, nil
+}
+
+func (m *Manager) sessionFile(name string) string {
+	return filepath.Join(m.Home, "state", name+".session.json")
+}
+
+// newSession renders the kickoff and restart lines for one start (D46, D49).
+func (m *Manager) newSession(a *config.Agent, vars persona.Vars, promptFile string) (Session, error) {
+	id := make([]byte, 8)
+	if _, err := rand.Read(id); err != nil {
+		return Session{}, err
+	}
+	s := Session{ID: hex.EncodeToString(id)}
+	p := a.Persona
+	if p.Kickoff != nil && *p.Kickoff == "" {
+		return s, nil
+	}
+	s.Restart = fmt.Sprintf("🔁 You were restarted. Read your notes (%s), then aw task mine and aw mail inbox, and continue where you left off.",
+		filepath.Join(m.Home, "notes", a.Name+".md"))
+	if p.Kickoff != nil {
+		k, err := p.RenderKickoff(vars)
+		s.Kickoff = k
+		return s, err
+	}
+	on := ""
+	if vars.Project != "" {
+		on = " on " + vars.Project
+	}
+	s.Kickoff = fmt.Sprintf("👋 You are %s, the %s%s. Your role and the team rules are in your system prompt (also %s). Start now: aw task mine, then aw mail inbox.",
+		a.Name, p.Name, on, promptFile)
+	return s, nil
 }
 
 func (m *Manager) clearHookStatus(name string) {

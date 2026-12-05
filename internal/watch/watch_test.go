@@ -2,6 +2,7 @@ package watch
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"agent-watch/internal/config"
 	"agent-watch/internal/mail"
 	"agent-watch/internal/persona"
+	"agent-watch/internal/task"
 	"agent-watch/internal/tmux/tmuxtest"
 )
 
@@ -28,6 +30,7 @@ type fixture struct {
 	m     *agent.Manager
 	store *mail.Store
 	clk   *clock
+	tasks []*task.Task
 }
 
 func setup(t *testing.T, team string) *fixture {
@@ -41,6 +44,7 @@ func setup(t *testing.T, team string) *fixture {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
+	gitRepo(t, root) // builder, reviewer and qa work in worktrees
 	home := filepath.Join(root, ".aw")
 	f := tmuxtest.New()
 	clk := &clock{t: time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)}
@@ -51,9 +55,24 @@ func setup(t *testing.T, team string) *fixture {
 	return fx
 }
 
+// gitRepo makes root a git repository with one commit, ignoring the user's git config.
+func gitRepo(t *testing.T, root string) {
+	t.Helper()
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"-c", "user.name=t", "-c", "user.email=t@t",
+		"commit", "-q", "--allow-empty", "-m", "init"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+}
+
 func (fx *fixture) newWatcher() *Watcher {
+	// TaskStale is long so stale-task mail stays out of tests about other things; TestStaleTasks resets it.
 	return &Watcher{Manager: fx.m, Tmux: fx.f, Store: fx.store, Now: fx.clk.Now, Nudge: "idle",
-		StateFile: filepath.Join(fx.m.Home, "state", "watcher.json")}
+		StateFile: filepath.Join(fx.m.Home, "state", "watcher.json"), TaskStale: 1000 * time.Hour}
 }
 
 func (fx *fixture) tick() Report {
@@ -92,15 +111,6 @@ func (fx *fixture) mail(from, to, subject string) {
 	}
 	fx.clk.Add(time.Millisecond) // real clocks move between sends
 
-}
-
-func has(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 const oneAgent = "[team]\narchitect = 1\n"
@@ -201,10 +211,10 @@ func TestOrphansAndStoppedAgents(t *testing.T) {
 func TestNudgeCombinesMessages(t *testing.T) {
 	fx := setup(t, twoAgents)
 	fx.spawn("architect", "orchestrator")
+	fx.ready("architect", "orchestrator")
 	for _, s := range []string{"one", "two", "Design T-1"} {
 		fx.mail("orchestrator", "architect", s)
 	}
-	fx.status("architect", "idle")
 	r := fx.tick()
 	sent := fx.f.Sent["aw-architect"]
 	if len(sent) != 1 || r.Nudged["architect"] != 3 || !strings.Contains(sent[0], "3 new messages") ||
@@ -231,9 +241,10 @@ func TestNudgeOnlyWhenIdle(t *testing.T) {
 		}
 	}
 	fx.status("architect", "idle")
+	fx.tick() // the kickoff comes first (D48)
 	fx.tick()
-	if n := len(fx.f.Sent["aw-architect"]); n != 1 || !strings.Contains(fx.f.Sent["aw-architect"][0], "1 new message") {
-		t.Fatalf("idle: want one nudge, got %q", fx.f.Sent["aw-architect"])
+	if n := len(fx.f.Sent["aw-architect"]); n != 2 || !strings.Contains(fx.f.Sent["aw-architect"][1], "1 new message") {
+		t.Fatalf("idle: want the kickoff, then one nudge, got %q", fx.f.Sent["aw-architect"])
 	}
 }
 
@@ -241,7 +252,7 @@ func TestNudgeOnlyWhenIdle(t *testing.T) {
 func TestNudgeDeduplicationSurvivesWatcherRestart(t *testing.T) {
 	fx := setup(t, twoAgents)
 	fx.spawn("architect")
-	fx.status("architect", "idle")
+	fx.ready("architect")
 	fx.mail("orchestrator", "architect", "first")
 	fx.tick()
 	fx.tick()
@@ -274,8 +285,9 @@ func TestNoNudgeIntoExitedAgent(t *testing.T) {
 		t.Fatalf("setup: want restart, got %+v", r)
 	}
 	fx.status("architect", "idle") // SessionStart hook in the new session
+	fx.tick()                      // its first line (D48)
 	fx.tick()
-	if sent := fx.f.Sent["aw-architect"]; len(sent) != 1 || !strings.Contains(sent[0], "while dead") {
+	if sent := fx.f.Sent["aw-architect"]; len(sent) != 2 || !strings.Contains(sent[1], "while dead") {
 		t.Fatalf("pending mail should be nudged after restart: %q", sent)
 	}
 }
@@ -298,9 +310,10 @@ func TestNudgeModes(t *testing.T) {
 		t.Fatal("nudge=always must still not type into a permission prompt (waiting)")
 	}
 	fx.status("architect", "busy")
+	fx.tick() // the kickoff (D48)
 	fx.tick()
-	if len(fx.f.Sent["aw-architect"]) != 1 {
-		t.Fatal("nudge=always should nudge a busy agent")
+	if sent := fx.f.Sent["aw-architect"]; len(sent) != 2 || !strings.Contains(sent[1], "📬") {
+		t.Fatalf("nudge=always should nudge a busy agent: %q", sent)
 	}
 }
 
@@ -340,7 +353,7 @@ func TestStateFileWritten(t *testing.T) {
 func TestRenudgeAfterRestart(t *testing.T) {
 	fx := setup(t, twoAgents)
 	fx.spawn("architect")
-	fx.status("architect", "idle")
+	fx.ready("architect")
 	fx.mail("orchestrator", "architect", "before crash")
 	fx.tick()
 	fx.crash("architect")
@@ -350,8 +363,9 @@ func TestRenudgeAfterRestart(t *testing.T) {
 		t.Fatalf("setup: want restart, got %+v", r)
 	}
 	fx.status("architect", "idle")
+	fx.tick() // the restart line (D47)
 	fx.tick()
-	if sent := fx.f.Sent["aw-architect"]; len(sent) != 2 || !strings.Contains(sent[1], "before crash") {
+	if sent := fx.f.Sent["aw-architect"]; len(sent) != 3 || !strings.Contains(sent[1], "🔁") || !strings.Contains(sent[2], "before crash") {
 		t.Fatalf("unread mail should be nudged again after a restart: %q", sent)
 	}
 }

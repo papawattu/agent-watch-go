@@ -14,16 +14,36 @@ import (
 )
 
 func (p *project) watcher(d Deps) *watch.Watcher {
+	s := p.Config.Settings
 	return &watch.Watcher{
-		Manager:    p.Manager,
-		Tmux:       p.Tmux,
-		Store:      p.Store,
-		StateFile:  filepath.Join(p.Home, "state", "watcher.json"),
-		Now:        d.Now,
-		Nudge:      p.Config.Settings.Nudge,
-		Violations: p.Manager.WriteViolations,
-		ReportTo:   p.holders("task.manage"),
+		Manager:      p.Manager,
+		Tmux:         p.Tmux,
+		Store:        p.Store,
+		StateFile:    p.watcherState(),
+		Now:          d.Now,
+		Nudge:        s.Nudge,
+		Violations:   p.Manager.WriteViolations,
+		ReportTo:     p.holders("task.manage"),
+		Tasks:        p.Tasks.List,
+		IdleAfter:    s.IdleAfter.D,
+		RemindAfter:  s.RemindAfter.D,
+		MaxReminders: s.MaxReminders,
+		BusyStall:    s.BusyStall.D,
+		StallCheck:   s.StallCheck.D,
+		WaitingAlert: s.WaitingAlert.D,
+		TaskStale:    s.TaskStale.D,
 	}
+}
+
+func (p *project) watcherState() string { return filepath.Join(p.Home, "state", "watcher.json") }
+
+// alertText is an agent's current watcher alert, such as "stalled 25m", or "" (D53).
+func (p *project) alertText(alerts map[string]watch.Alert, name string, now time.Time) string {
+	a, ok := alerts[name]
+	if !ok {
+		return ""
+	}
+	return a.Kind + " " + watch.Ago(now.Sub(a.Since))
 }
 
 // watcherCommand is what `aw up` runs in the aw-watcher session.
@@ -49,6 +69,30 @@ func printReport(w io.Writer, r watch.Report) {
 	for _, a := range names {
 		fmt.Fprintf(w, "nudged %s (%d new)\n", a, r.Nudged[a])
 	}
+	for _, a := range sortedKeys(r.Kicked) {
+		fmt.Fprintf(w, "kicked off %s (%s)\n", a, r.Kicked[a])
+	}
+	for _, a := range sortedKeys(r.Worked) {
+		fmt.Fprintf(w, "work nudge %s: %s\n", a, r.Worked[a])
+	}
+	for _, e := range r.Escalated {
+		fmt.Fprintf(w, "escalated %s (no move after its reminders)\n", e)
+	}
+	for _, a := range sortedKeys(r.Alerted) {
+		fmt.Fprintf(w, "ALERT %s: %s (human notified)\n", a, r.Alerted[a])
+	}
+	for _, t := range r.Stale {
+		fmt.Fprintf(w, "stale task %s reported\n", t)
+	}
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func watchCmd(d Deps) *cobra.Command {

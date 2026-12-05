@@ -365,3 +365,85 @@ func TestWatcherSessionLifecycle(t *testing.T) {
 		t.Fatalf("StopWatcher with none running: %v %v", stopped, err)
 	}
 }
+
+// K1 (cycle 13, D46): each Spawn writes a new session id with the kickoff and restart lines.
+func TestSpawnWritesSession(t *testing.T) {
+	m, _ := setup(t, mainOnlyTeam)
+	if err := m.Spawn("architect"); err != nil {
+		t.Fatal(err)
+	}
+	s1, err := m.Session("architect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := filepath.Join(m.Home, "prompts", "architect.md")
+	for _, want := range []string{"architect", "acme", prompt, "aw task mine", "aw mail inbox"} {
+		if !strings.Contains(s1.Kickoff, want) {
+			t.Errorf("kickoff %q is missing %q", s1.Kickoff, want)
+		}
+	}
+	if notes := filepath.Join(m.Home, "notes", "architect.md"); !strings.Contains(s1.Restart, notes) || !strings.Contains(s1.Restart, "restarted") {
+		t.Errorf("restart line %q should say restarted and name %s", s1.Restart, notes)
+	}
+	if s1.ID == "" {
+		t.Fatal("empty session id")
+	}
+	// The shell runtime types these lines into bash: an unbalanced quote would leave it waiting.
+	if strings.ContainsAny(s1.Kickoff+s1.Restart, `'"`+"`") {
+		t.Errorf("default lines must hold no quotes: %q / %q", s1.Kickoff, s1.Restart)
+	}
+	if err := m.Stop("architect"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Spawn("architect"); err != nil {
+		t.Fatal(err)
+	}
+	if s2, _ := m.Session("architect"); s2.ID == s1.ID || s2.ID == "" {
+		t.Fatalf("a new start needs a new id: %q then %q", s1.ID, s2.ID)
+	}
+	if s, err := m.Session("orchestrator"); err != nil || s.ID != "" {
+		t.Fatalf("never started: want the zero session, got %+v, %v", s, err)
+	}
+}
+
+// K6 (D49): kickoff "" turns off both lines; a template replaces the first-start line.
+func TestSpawnSessionKickoffFromPersona(t *testing.T) {
+	m, _ := setup(t, mainOnlyTeam)
+	a, _ := m.Config.Agent("architect")
+	off := ""
+	a.Persona.Kickoff = &off
+	if err := m.Spawn("architect"); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := m.Session("architect"); s.ID == "" || s.Kickoff != "" || s.Restart != "" {
+		t.Fatalf(`kickoff "": want an id and no lines, got %+v`, s)
+	}
+	o, _ := m.Config.Agent("orchestrator")
+	custom := "Go, {{.Agent}} on {{.Project}}"
+	o.Persona.Kickoff = &custom
+	if err := m.Spawn("orchestrator"); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := m.Session("orchestrator"); s.Kickoff != "Go, orchestrator on acme" || !strings.Contains(s.Restart, "restarted") {
+		t.Fatalf("custom kickoff: %+v", s)
+	}
+}
+
+// D50: the status stamp changes on every report, even with the same status.
+func TestHookStatusStamp(t *testing.T) {
+	m, _ := setup(t, mainOnlyTeam)
+	if st, stamp := m.HookStatusStamp("architect"); st != "" || stamp != "" {
+		t.Fatalf("no status yet: %q %q", st, stamp)
+	}
+	if err := m.SetHookStatus("architect", "idle"); err != nil {
+		t.Fatal(err)
+	}
+	st1, s1 := m.HookStatusStamp("architect")
+	if err := m.SetHookStatus("architect", "idle"); err != nil {
+		t.Fatal(err)
+	}
+	st2, s2 := m.HookStatusStamp("architect")
+	if st1 != "idle" || st2 != "idle" || s1 == "" || s1 == s2 {
+		t.Fatalf("want idle twice with different stamps: %q %q / %q %q", st1, s1, st2, s2)
+	}
+}

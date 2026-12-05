@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"agent-watch/internal/persona"
 )
@@ -181,5 +182,38 @@ func TestOverrideNeedsSingleHarness(t *testing.T) {
 	}
 	if _, err := Parse([]byte("[[agent]]\nname = \"p\"\npersona = \"picky\"\ncwd = \"web\"\n"), ps); err != nil {
 		t.Fatalf("other overrides still work: %v", err)
+	}
+}
+
+// C1 (cycle 13, D55): the keep-working timings.
+func TestKeepWorkingSettings(t *testing.T) {
+	s := parse(t, "").Settings
+	got := []time.Duration{s.IdleAfter.D, s.RemindAfter.D, s.BusyStall.D, s.StallCheck.D, s.WaitingAlert.D, s.TaskStale.D}
+	want := []time.Duration{3 * time.Minute, 15 * time.Minute, 20 * time.Minute, time.Minute, 5 * time.Minute, time.Hour}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("defaults: got %v, want %v", got, want)
+		}
+	}
+	if s.MaxReminders == nil || *s.MaxReminders != 2 {
+		t.Fatalf("max_reminders default: %v", s.MaxReminders)
+	}
+	s = parse(t, "[settings]\nidle_after = \"90s\"\nremind_after = \"1h\"\nmax_reminders = 0\nbusy_stall = \"2m\"\n"+
+		"stall_check = \"10s\"\nwaiting_alert = \"30s\"\ntask_stale = \"2h30m\"\n").Settings
+	got = []time.Duration{s.IdleAfter.D, s.RemindAfter.D, s.BusyStall.D, s.StallCheck.D, s.WaitingAlert.D, s.TaskStale.D}
+	want = []time.Duration{90 * time.Second, time.Hour, 2 * time.Minute, 10 * time.Second, 30 * time.Second, 150 * time.Minute}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("explicit: got %v, want %v", got, want)
+		}
+	}
+	if s.MaxReminders == nil || *s.MaxReminders != 0 {
+		t.Fatalf("max_reminders = 0 must be kept, got %v", s.MaxReminders)
+	}
+	for _, bad := range []string{"idle_after = \"soon\"", "task_stale = \"-5m\"", "max_reminders = -1"} {
+		key := strings.Fields(bad)[0]
+		if _, err := Parse([]byte("[settings]\n"+bad+"\n"), personas(t)); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("%s: want error naming %s, got %v", bad, key, err)
+		}
 	}
 }

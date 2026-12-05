@@ -233,3 +233,26 @@ func TestMCPAndTools(t *testing.T) {
 		t.Fatalf("tools: %+v", p.Tools)
 	}
 }
+
+// K6 (cycle 13, D49): kickoff is absent, a template, or "" (off); a bad template fails at load.
+func TestKickoff(t *testing.T) {
+	doc := func(line string) []byte {
+		return []byte(strings.Replace(builderDoc, "capabilities: []\n", "capabilities: []\n"+line+"\n", 1))
+	}
+	p, err := Parse([]byte(builderDoc))
+	if err != nil || p.Kickoff != nil {
+		t.Fatalf("absent: want nil, got %v (%v)", p.Kickoff, err)
+	}
+	if p, err = Parse(doc(`kickoff: ""`)); err != nil || p.Kickoff == nil || *p.Kickoff != "" {
+		t.Fatalf(`kickoff "": want empty, got %v (%v)`, p.Kickoff, err)
+	}
+	if p, err = Parse(doc(`kickoff: "Hi {{.Agent}}, start with T-1"`)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.RenderKickoff(Vars{Agent: "builder-2"}); err != nil || got != "Hi builder-2, start with T-1" {
+		t.Fatalf("render: %q, %v", got, err)
+	}
+	if _, err := Parse(doc(`kickoff: "{{.Nope}}"`)); err == nil || !strings.Contains(err.Error(), "kickoff") {
+		t.Fatalf("unknown field: want error naming kickoff, got %v", err)
+	}
+}

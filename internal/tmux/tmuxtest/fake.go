@@ -24,10 +24,11 @@ type Fake struct {
 	Killed   []string
 	Sent     map[string][]string // session -> texts sent
 	Screens  map[string]string   // session -> what Capture returns
+	Captures map[string]int      // session -> number of Capture calls
 }
 
 func New() *Fake {
-	return &Fake{Sessions: map[string]*tmux.Session{}, Sent: map[string][]string{}, Screens: map[string]string{}}
+	return &Fake{Sessions: map[string]*tmux.Session{}, Sent: map[string][]string{}, Screens: map[string]string{}, Captures: map[string]int{}}
 }
 
 func (f *Fake) NewSession(name, dir string, env map[string]string, cmd string) error {
@@ -86,5 +87,6 @@ func (f *Fake) Capture(name string, lines int, ansi bool) (string, error) {
 	if _, ok := f.Sessions[name]; !ok {
 		return "", errors.New("no session")
 	}
+	f.Captures[name]++
 	return f.Screens[name], nil
 }

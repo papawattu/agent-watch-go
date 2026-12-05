@@ -57,6 +57,7 @@ type Persona struct {
 	Readonly     bool      `yaml:"readonly"`
 	Mail         Mail      `yaml:"mail"`
 	Capabilities []string  `yaml:"capabilities"`
+	Kickoff      *string   `yaml:"kickoff"` // nil = the built-in line; "" = no kickoff (D49)
 	Body         string    `yaml:"-"`
 }
 
@@ -95,6 +96,9 @@ func Parse(raw []byte) (*Persona, error) {
 	default:
 		return nil, fmt.Errorf("persona %s: workspace %q must be main, worktree or none", p.Name, p.Workspace)
 	}
+	if _, err := p.RenderKickoff(Vars{}); err != nil { // D49: a bad template fails at load
+		return nil, err
+	}
 	p.Body = body
 	return p, nil
 }
@@ -122,6 +126,22 @@ func (p *Persona) harnesses() error {
 	}
 	p.Runtime, p.Model = p.Harnesses[0].Runtime, p.Harnesses[0].Model
 	return nil
+}
+
+// RenderKickoff fills the kickoff template. Call it only when Kickoff is set.
+func (p *Persona) RenderKickoff(v Vars) (string, error) {
+	if p.Kickoff == nil {
+		return "", nil
+	}
+	t, err := template.New(p.Name + " kickoff").Option("missingkey=error").Parse(*p.Kickoff)
+	if err != nil {
+		return "", fmt.Errorf("persona %s: kickoff: %w", p.Name, err)
+	}
+	var b bytes.Buffer
+	if err := t.Execute(&b, v); err != nil {
+		return "", fmt.Errorf("persona %s: kickoff: %w", p.Name, err)
+	}
+	return b.String(), nil
 }
 
 // Has reports whether the persona has a capability such as "merge" or "task.manage".

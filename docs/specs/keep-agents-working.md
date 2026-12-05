@@ -1,6 +1,6 @@
 # Spec: the watcher keeps agents working, and agents get an agent-watch skill
 
-**Status:** draft. The open decisions (Q1–Q5) need the human's answers. Author: Claude, 2026-12-05.
+**Status:** decided (2026-12-05): the human took the proposed defaults for Q1–Q5. Author: Claude. Built in cycles 13 (watcher, §1–4 and §6) and 14 (skill, §5); see `docs/tdd/LOG.md`.
 
 ## Problem
 
@@ -128,7 +128,15 @@ task_stale    = "60m"   # an open, unblocked task unchanged this long = mail the
 16. Every new string typed by `SendText` is one line of printable text (subjects and titles go through `oneLine`). Every new launch argument passes the hostile-value shell test (R5).
 17. `aw who` and the TUI show `stalled` / `waiting <dur>` for agents in an alert episode.
 
-## Open decisions (for the human)
+## Decisions (human, 2026-12-05: "use your defaults")
+
+- **Q1:** persona stays in the system prompt, plus the one-line kickoff.
+- **Q2:** the §6 defaults.
+- **Q3:** stuck agents go to the human; work-nudge escalation and stalled tasks go to the orchestrator.
+- **Q4:** the how-to moves into the skill; `protocol.md` keeps only the always-on rules.
+- **Q5:** no orchestrator heartbeat.
+
+## The questions as asked
 
 - **Q1. Persona delivery.** Proposed: keep the persona in the system prompt **and** send the one-line kickoff. Option: send the whole persona as the first message instead. That makes it visible in the transcript, but typing multi-line text into a TUI is fragile, and it can fall out of context on long sessions.
 - **Q2. Thresholds.** Are the defaults in §6 right? `idle_after = 3m` is the one that most affects cost: shorter keeps agents busier and burns more tokens.

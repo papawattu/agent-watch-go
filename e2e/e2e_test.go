@@ -266,6 +266,14 @@ func TestE2ENudgeOnlyWhenIdle(t *testing.T) {
 		t.Fatalf("nudged a busy agent:\n%s", out)
 	}
 	p.inPane("architect", "aw status idle && echo IDLE-$((1+2))", "IDLE-3")
+	// E1 (cycle 13): the session's first line reaches the pane before the mail nudge (D48).
+	if out := p.must("watch", "--once"); !strings.Contains(out, "kicked off architect (start)") {
+		t.Fatalf("kickoff pass: %s", out)
+	}
+	eventually(t, "kickoff in pane", func() bool {
+		return strings.Contains(p.must("peek", "architect"), "You are architect, the architect")
+	})
+	p.inPane("architect", "aw status idle && echo IDLE-$((2+2))", "IDLE-4") // the shell's next prompt
 	if out := p.must("watch", "--once"); !strings.Contains(out, "nudged architect") {
 		t.Fatalf("watch output: %s", out)
 	}
@@ -274,8 +282,12 @@ func TestE2ENudgeOnlyWhenIdle(t *testing.T) {
 	})
 	p.must("watch", "--once")
 	time.Sleep(300 * time.Millisecond)
-	if n := strings.Count(p.must("peek", "architect", "-n", "100"), "new message"); n != 1 {
+	screen := p.must("peek", "architect", "-n", "100")
+	if n := strings.Count(screen, "new message"); n != 1 {
 		t.Fatalf("want exactly one nudge in the pane, found %d", n)
+	}
+	if n := strings.Count(screen, "👋 You are architect"); n != 1 {
+		t.Fatalf("want exactly one kickoff in the pane, found %d:\n%s", n, screen)
 	}
 }
 

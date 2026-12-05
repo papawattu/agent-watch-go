@@ -710,3 +710,11 @@ func TestHelp(t *testing.T) {
 	h.has("Agents(all)[3]")
 	h.lacks("Help(agents)")
 }
+
+// V2 (cycle 13): an alert shows in the STATUS column.
+func TestAgentAlertShown(t *testing.T) {
+	f := fixture()
+	f.snap.Agents[0].Alert = "stalled 25m"
+	h := newWith(t, f, 200, 30)
+	h.has("busy (stalled 25m)")
+}

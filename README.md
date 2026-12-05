@@ -26,7 +26,11 @@ aw task list         # or: aw task show T-1, aw task mine (as an agent)
                      # builder: aw task start T-1 (branch aw/builder-1/T-1); reviewer: aw review checkout T-1
 aw merge T-1         # devops: merge an approved task (conflicts go back to the builder)
 aw check             # files agents changed outside their persona's writes
-aw watch --once       # one watcher pass: restart crashed agents, nudge idle ones about mail
+aw watch --once       # one watcher pass: restart crashed agents, start new sessions with a kickoff line,
+                      #   nudge idle agents about mail and about tasks waiting on them, mail you when one
+                      #   is stuck (busy with a still screen, or at a prompt) or a task stalls
+                      #   (timings in [settings]: idle_after, remind_after, max_reminders, busy_stall,
+                      #   stall_check, waiting_alert, task_stale; spec: docs/specs/keep-agents-working.md)
 aw down               # stop the team and the watcher
 ```
 

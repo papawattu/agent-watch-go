@@ -7,6 +7,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -22,6 +23,30 @@ type Settings struct {
 	MaxHops           int    `toml:"max_hops"`
 	IntegrationBranch string `toml:"integration_branch"`
 	RateLimit         int    `toml:"rate_limit"` // messages per sender per minute
+
+	// Keeping agents working (D55).
+	IdleAfter    Duration `toml:"idle_after"`    // idle this long with work before a work nudge
+	RemindAfter  Duration `toml:"remind_after"`  // between work-nudge reminders for one task and state
+	MaxReminders *int     `toml:"max_reminders"` // then escalate; nil = default, 0 is allowed
+	BusyStall    Duration `toml:"busy_stall"`    // busy with an unchanged screen this long = stalled
+	StallCheck   Duration `toml:"stall_check"`   // how often screens are captured for that
+	WaitingAlert Duration `toml:"waiting_alert"` // at a permission prompt this long = tell the human
+	TaskStale    Duration `toml:"task_stale"`    // an open, unblocked task unchanged this long = tell the orchestrator
+}
+
+// Duration is a time.Duration written as a Go duration string ("3m") in aw.toml.
+type Duration struct{ D time.Duration }
+
+func (d *Duration) UnmarshalText(b []byte) error {
+	v, err := time.ParseDuration(string(b))
+	if err != nil {
+		return err
+	}
+	if v <= 0 {
+		return fmt.Errorf("duration %q must be positive", b)
+	}
+	d.D = v
+	return nil
 }
 
 // Agent is one fully resolved team member.
@@ -78,6 +103,9 @@ func Parse(data []byte, personas map[string]*persona.Persona) (*Config, error) {
 			keys[i] = k.String()
 		}
 		return nil, fmt.Errorf("unknown keys: %s", strings.Join(keys, ", "))
+	}
+	if m := f.Settings.MaxReminders; m != nil && *m < 0 {
+		return nil, fmt.Errorf("settings: max_reminders must be >= 0, got %d", *m)
 	}
 	applyDefaults(&f.Settings)
 
@@ -167,6 +195,19 @@ func applyDefaults(s *Settings) {
 	}
 	if s.RateLimit == 0 {
 		s.RateLimit = 20
+	}
+	for _, d := range []struct {
+		v   *Duration
+		def time.Duration
+	}{{&s.IdleAfter, 3 * time.Minute}, {&s.RemindAfter, 15 * time.Minute}, {&s.BusyStall, 20 * time.Minute},
+		{&s.StallCheck, time.Minute}, {&s.WaitingAlert, 5 * time.Minute}, {&s.TaskStale, time.Hour}} {
+		if d.v.D == 0 {
+			d.v.D = d.def
+		}
+	}
+	if s.MaxReminders == nil {
+		two := 2
+		s.MaxReminders = &two
 	}
 }
 

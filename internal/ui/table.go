@@ -390,8 +390,12 @@ func init() {
 					active = age(a.now(), ag.Activity)
 				}
 				st, bold := agentStyle(ag)
+				status := dash(ag.Status)
+				if ag.Alert != "" {
+					status += " (" + ag.Alert + ")"
+				}
 				out = append(out, row{key: ag.Name, style: st, bold: bold, data: ag, cells: []string{
-					ag.Name, dash(ag.Persona), state, dash(ag.Status), dash(ag.Task), dash(ag.Runtime), dash(ag.Model),
+					ag.Name, dash(ag.Persona), state, status, dash(ag.Task), dash(ag.Runtime), dash(ag.Model),
 					strconv.Itoa(ag.Unread), active}})
 			}
 			return out

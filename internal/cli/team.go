@@ -12,6 +12,7 @@ import (
 
 	"agent-watch/internal/agent"
 	"agent-watch/internal/tmux"
+	"agent-watch/internal/watch"
 )
 
 func upCmd(d Deps) *cobra.Command {
@@ -102,6 +103,7 @@ type whoRow struct {
 	Skipped    []agent.Skip `json:"skipped,omitempty"`
 	MCP        *[]string    `json:"mcp"` // null = the harness default
 	Tools      whoTools     `json:"tools"`
+	Alert      *watch.Alert `json:"alert,omitempty"` // the watcher's alert for a stuck agent (D53)
 }
 
 type whoTools struct {
@@ -156,6 +158,11 @@ func whoCmd(d Deps) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			alerts, err := watch.Alerts(p.watcherState())
+			if err != nil {
+				return err
+			}
+			now := d.Now()
 			rows := []whoRow{}
 			for _, s := range sts {
 				unread, _ := p.Store.List(s.Agent, true)
@@ -168,6 +175,9 @@ func whoCmd(d Deps) *cobra.Command {
 						r.Runtime, r.Model, r.Fallback, r.Skipped, r.MCP = e.Runtime, e.Model, e.Fallback, e.Skipped, e.MCP
 						r.Tools = whoTools{Allow: e.Allow, Deny: e.Deny}
 					}
+				}
+				if a, ok := alerts[s.Agent]; ok {
+					r.Alert = &a
 				}
 				rows = append(rows, r)
 			}
@@ -183,7 +193,11 @@ func whoCmd(d Deps) *cobra.Command {
 					state = fmt.Sprintf("exited(%d)", r.ExitStatus)
 				}
 				e := agent.Effective{Runtime: r.Runtime, Fallback: r.Fallback, MCP: r.MCP, Allow: r.Tools.Allow, Deny: r.Tools.Deny}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\n", r.Name, r.Persona, state, r.Status,
+				status := r.Status
+				if a := p.alertText(alerts, r.Name, now); a != "" {
+					status += " (" + a + ")"
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\n", r.Name, r.Persona, state, status,
 					dash(runtimeText(e)), dash(r.Model), mcpText(e), toolsText(e), r.Unread)
 			}
 			return tw.Flush()

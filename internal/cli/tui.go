@@ -16,6 +16,7 @@ import (
 	"agent-watch/internal/task"
 	"agent-watch/internal/tmux"
 	"agent-watch/internal/ui"
+	"agent-watch/internal/watch"
 	"agent-watch/internal/workspace"
 )
 
@@ -58,9 +59,17 @@ func (b *tuiBackend) Load() (ui.Snapshot, error) {
 	if err != nil {
 		return s, err
 	}
+	alerts, err := watch.Alerts(p.watcherState())
+	if err != nil {
+		return s, err
+	}
+	now := b.d.Now()
 	for _, st := range sts {
 		r := ui.AgentRow{Name: st.Agent, Persona: st.Persona, State: string(st.State), ExitStatus: st.ExitStatus,
 			Activity: st.Activity, Status: p.Manager.HookStatus(st.Agent), Task: currentTask(tasks, st.Agent)}
+		if st.State == agent.Running {
+			r.Alert = p.alertText(alerts, st.Agent, now)
+		}
 		if e, err := p.Manager.Effective(st.Agent); err == nil && st.State != agent.Orphan {
 			r.Runtime, r.Model = runtimeText(e), e.Model
 		}

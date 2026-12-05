@@ -345,8 +345,73 @@ func TestWatchOnce(t *testing.T) {
 	}
 	e.run("orchestrator", "mail", "send", "architect", "-s", "hello", "-m", "x")
 	e.run("architect", "status", "idle")
-	if out := e.run("", "watch", "--once"); !strings.Contains(out, "nudged architect") || len(e.tmux.Sent["aw-architect"]) != 1 {
+	// V3 (cycle 13): the session's first line comes first, then the mail nudge (D48).
+	if out := e.run("", "watch", "--once"); !strings.Contains(out, "kicked off architect") || len(e.tmux.Sent["aw-architect"]) != 1 ||
+		!strings.Contains(e.tmux.Sent["aw-architect"][0], "👋 You are architect") {
+		t.Fatalf("kickoff pass:\n%s\nsent %v", out, e.tmux.Sent)
+	}
+	if out := e.run("", "watch", "--once"); !strings.Contains(out, "nudged architect") || len(e.tmux.Sent["aw-architect"]) != 2 {
 		t.Fatalf("nudge pass:\n%s\nsent %v", out, e.tmux.Sent)
+	}
+}
+
+// V3b: the CLI watcher reads tasks and the aw.toml timings: an idle architect with an
+// in-progress task gets a work nudge after idle_after.
+func TestWatchWorkNudgeFromConfig(t *testing.T) {
+	e := mainTeam(t)
+	cfg := filepath.Join(e.root, ".aw", "aw.toml")
+	raw, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, append([]byte("[settings]\nidle_after = \"1m\"\n"), raw...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.run("", "up", "--no-watch")
+	e.run("orchestrator", "task", "new", "-s", "Design the API", "-m", "x")
+	e.run("orchestrator", "task", "assign", "T-1", "architect")
+	e.run("architect", "status", "idle")
+	e.run("", "watch", "--once") // kickoff
+	e.run("", "watch", "--once") // the assignment mail
+	e.clk = e.clk.Add(2 * time.Minute)
+	out := e.run("", "watch", "--once")
+	sent := e.tmux.Sent["aw-architect"]
+	if !strings.Contains(out, "work nudge architect: T-1") || len(sent) != 3 || !strings.Contains(sent[2], `T-1 "Design the API"`) {
+		t.Fatalf("work pass:\n%s\nsent %q", out, sent)
+	}
+}
+
+// V1: aw who shows a stuck agent's alert.
+func TestWhoShowsAlert(t *testing.T) {
+	e := mainTeam(t)
+	e.run("", "up", "--no-watch")
+	e.run("architect", "status", "idle")
+	e.run("", "watch", "--once") // kickoff
+	e.tmux.Screens["aw-architect"] = "thinking…"
+	e.run("architect", "status", "busy")
+	e.run("", "watch", "--once")
+	e.clk = e.clk.Add(25 * time.Minute)
+	if out := e.run("", "watch", "--once"); !strings.Contains(out, "ALERT architect: stalled") {
+		t.Fatalf("stall pass:\n%s", out)
+	}
+	if out := e.run("", "who"); !strings.Contains(out, "busy (stalled 25m)") {
+		t.Fatalf("who should show the alert:\n%s", out)
+	}
+	var rows []struct {
+		Name  string
+		Alert *struct{ Kind string }
+	}
+	if err := json.Unmarshal([]byte(e.run("", "who", "--json")), &rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if (r.Name == "architect") != (r.Alert != nil && r.Alert.Kind == "stalled") {
+			t.Fatalf("json alert for %s: %+v", r.Name, r.Alert)
+		}
+	}
+	// V2: the TUI backend fills the row's alert.
+	if a := agentRow(t, load(t, e.backend("")), "architect"); a.Alert != "stalled 25m" {
+		t.Fatalf("tui row alert: %q", a.Alert)
 	}
 }
 

@@ -4,6 +4,8 @@
 package watch
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 
 	"agent-watch/internal/agent"
 	"agent-watch/internal/mail"
+	"agent-watch/internal/task"
 	"agent-watch/internal/tmux"
 )
 
@@ -23,6 +26,7 @@ import (
 type Tmux interface {
 	agent.Tmux
 	SendText(name, text string) error
+	Capture(name string, lines int, ansi bool) (string, error)
 }
 
 // Watcher supervises one project's team.
@@ -39,6 +43,37 @@ type Watcher struct {
 	// New ones are mailed to ReportTo (or the human), each file once (D18).
 	Violations func() (map[string][]string, error)
 	ReportTo   []string
+
+	// Keeping agents working (cycle 13). Zero values mean the aw.toml defaults.
+	Tasks        func() ([]*task.Task, error) // nil = no work nudges or stale-task alerts
+	IdleAfter    time.Duration
+	RemindAfter  time.Duration
+	MaxReminders *int
+	BusyStall    time.Duration
+	StallCheck   time.Duration
+	WaitingAlert time.Duration
+	TaskStale    time.Duration
+}
+
+// Alert is a stuck agent the watcher has told the human about (D53).
+type Alert struct {
+	Kind  string    `json:"kind"` // stalled | waiting
+	Since time.Time `json:"since"`
+}
+
+// Alerts reads the current alert of each agent from the watcher's state file.
+func Alerts(stateFile string) (map[string]Alert, error) {
+	st, err := (&Watcher{StateFile: stateFile}).load()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]Alert{}
+	for name, as := range st.Agents {
+		if as.Alert != "" {
+			out[name] = Alert{Kind: as.Alert, Since: as.AlertSince}
+		}
+	}
+	return out, nil
 }
 
 var (
@@ -54,6 +89,11 @@ type Report struct {
 	Orphans    []string            // aw-* sessions not in the config
 	Nudged     map[string]int      // agent -> number of messages in its nudge
 	Violations map[string][]string // agent -> files newly reported outside its writes globs
+	Kicked     map[string]string   // agent -> "start" or "restart": the first line of a session
+	Worked     map[string]string   // agent -> the task its work nudge named
+	Escalated  []string            // agent/T-n escalated after its reminders
+	Alerted    map[string]string   // agent -> stalled | waiting, mailed this pass
+	Stale      []string            // tasks reported stale this pass
 }
 
 type agentState struct {
@@ -62,10 +102,42 @@ type agentState struct {
 	RestartAt time.Time   `json:"restart_at,omitempty"`
 	Failed    bool        `json:"failed,omitempty"`
 	Nudged    []string    `json:"nudged,omitempty"` // IDs of unread messages already nudged
+
+	Kicked      string              `json:"kicked,omitempty"`       // the session id whose first line was sent (D46)
+	Status      string              `json:"status,omitempty"`       // the hook status last seen (D50)
+	Stamp       string              `json:"stamp,omitempty"`        // its change marker
+	Since       time.Time           `json:"since,omitempty"`        // when that report was first seen
+	PaneHash    string              `json:"pane_hash,omitempty"`    // of the last capture (D53)
+	PaneSince   time.Time           `json:"pane_since,omitempty"`   // when the screen last changed
+	PaneChecked time.Time           `json:"pane_checked,omitempty"` // when it was last captured
+	Alert       string              `json:"alert,omitempty"`        // stalled | waiting, mailed for this episode
+	AlertSince  time.Time           `json:"alert_since,omitempty"`
+	Work        map[string]*workRec `json:"work,omitempty"` // "T-n@state" -> work nudges sent (D52)
+}
+
+type workRec struct {
+	Count     int       `json:"count"`
+	Last      time.Time `json:"last"`
+	Escalated bool      `json:"escalated,omitempty"`
 }
 
 type state struct {
 	Agents map[string]*agentState `json:"agents"`
+	Stale  map[string]string      `json:"stale,omitempty"` // task -> "state@updated" already reported (D54)
+}
+
+func or(d, def time.Duration) time.Duration {
+	if d > 0 {
+		return d
+	}
+	return def
+}
+
+func (w *Watcher) maxReminders() int {
+	if w.MaxReminders != nil {
+		return *w.MaxReminders
+	}
+	return 2
 }
 
 func (w *Watcher) backoff() []time.Duration {
@@ -84,7 +156,8 @@ func (w *Watcher) window() time.Duration {
 
 // Tick runs one supervision and nudge pass.
 func (w *Watcher) Tick() (Report, error) {
-	r := Report{Nudged: map[string]int{}, Violations: map[string][]string{}}
+	r := Report{Nudged: map[string]int{}, Violations: map[string][]string{}, Kicked: map[string]string{},
+		Worked: map[string]string{}, Alerted: map[string]string{}}
 	st, err := w.load()
 	if err != nil {
 		return r, err
@@ -94,6 +167,12 @@ func (w *Watcher) Tick() (Report, error) {
 		return r, err
 	}
 	now := w.Now()
+	var tasks []*task.Task
+	if w.Tasks != nil {
+		if tasks, err = w.Tasks(); err != nil {
+			return r, fmt.Errorf("tasks: %w", err)
+		}
+	}
 	for _, s := range statuses {
 		if s.State == agent.Orphan {
 			r.Orphans = append(r.Orphans, s.Agent)
@@ -111,10 +190,10 @@ func (w *Watcher) Tick() (Report, error) {
 			}
 		case agent.Running:
 			if as.Failed { // started again by hand: supervise from scratch
-				*as = agentState{Nudged: as.Nudged}
+				*as = agentState{Nudged: as.Nudged, Kicked: as.Kicked}
 			}
 			as.RestartAt = time.Time{}
-			if err := w.nudge(s.Agent, as, &r); err != nil {
+			if err := w.keep(s.Agent, as, tasks, now, &r); err != nil {
 				return r, err
 			}
 		default:
@@ -123,6 +202,11 @@ func (w *Watcher) Tick() (Report, error) {
 	}
 	if err := w.checkWrites(st, &r); err != nil {
 		return r, err
+	}
+	if w.Tasks != nil {
+		if err := w.staleTasks(st, tasks, now, &r); err != nil {
+			return r, err
+		}
 	}
 	return r, w.save(st)
 }
@@ -226,11 +310,319 @@ func (w *Watcher) supervise(name string, as *agentState, now time.Time, r *Repor
 	return nil
 }
 
-// nudge types one line into an idle agent's pane about unread mail it hasn't been told about.
-func (w *Watcher) nudge(name string, as *agentState, r *Report) error {
-	unread, err := w.Store.List(name, true)
+// keep is the pass over one running agent: what it reports, its first line, mail and work
+// nudges, and stuck alerts. At most one line is typed into its pane per pass (D48).
+func (w *Watcher) keep(name string, as *agentState, tasks []*task.Task, now time.Time, r *Report) error {
+	status, stamp := w.Manager.HookStatusStamp(name)
+	if status != as.Status || stamp != as.Stamp { // D50: a new report; an alert episode ends
+		as.Status, as.Stamp, as.Since = status, stamp, now
+		as.Alert, as.AlertSince = "", time.Time{}
+	}
+	if err := w.alerts(name, as, tasks, now, r); err != nil {
+		return err
+	}
+	sess, err := w.Manager.Session(name)
 	if err != nil {
 		return err
+	}
+	if sess.ID != "" && sess.ID != as.Kicked {
+		line, kind := sess.Kickoff, "start"
+		if as.Kicked != "" {
+			line, kind = sess.Restart, "restart"
+		}
+		if line == "" { // kickoff: "" in the persona: nothing to send, so nothing to wait for
+			as.Kicked = sess.ID
+		} else {
+			if !w.mayNudge(name) {
+				return nil // no mail or work nudge before the session's first line
+			}
+			if err := w.Tmux.SendText(tmux.SessionName(name), oneLine(line, maxLine)); err != nil {
+				return err
+			}
+			as.Kicked = sess.ID
+			r.Kicked[name] = kind
+			return nil
+		}
+	}
+	sent, err := w.nudge(name, as, r)
+	if err != nil || sent {
+		return err
+	}
+	return w.work(name, as, tasks, now, r)
+}
+
+const maxLine = 300
+
+// movers are the agents whose move a task is (D51).
+func (w *Watcher) movers(t *task.Task) []string {
+	switch t.State {
+	case task.Assigned, task.InProgress, task.ChangesRequested:
+		if t.Owner != "" {
+			return []string{t.Owner}
+		}
+		return nil
+	case task.InReview:
+		if t.Reviewer != "" {
+			return []string{t.Reviewer}
+		}
+		return nil
+	case task.Approved:
+		return w.holders("merge")
+	case task.InQA:
+		return w.holders("qa")
+	case task.QAPassed:
+		return w.holders("accept")
+	case task.New, task.Blocked, task.QAFailed:
+		return w.holders("task.manage")
+	}
+	return nil
+}
+
+func (w *Watcher) holders(capability string) []string {
+	var out []string
+	for _, a := range w.Manager.Config.Agents {
+		if a.Persona.Has(capability) {
+			out = append(out, a.Name)
+		}
+	}
+	return out
+}
+
+// managers is who hears about stuck work: the task.manage holders, or the human when there are
+// none or the work is theirs.
+func (w *Watcher) managers(involved ...string) []string {
+	to := w.ReportTo
+	for _, a := range involved {
+		if has(to, a) {
+			return []string{mail.Human}
+		}
+	}
+	if len(to) == 0 {
+		return []string{mail.Human}
+	}
+	return to
+}
+
+func has(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// work types one line about the tasks waiting on an idle agent, and escalates the ones that
+// stayed put through every reminder (D52).
+func (w *Watcher) work(name string, as *agentState, tasks []*task.Task, now time.Time, r *Report) error {
+	mine := map[string]*task.Task{}
+	for _, t := range tasks {
+		if t.Open() && has(w.movers(t), name) {
+			mine[t.ID+"@"+t.State] = t
+		}
+	}
+	for k := range as.Work {
+		if mine[k] == nil {
+			delete(as.Work, k)
+		}
+	}
+	if as.Status != "idle" || w.Nudge == "off" || now.Sub(as.Since) < or(w.IdleAfter, 3*time.Minute) {
+		return nil
+	}
+	if as.Work == nil {
+		as.Work = map[string]*workRec{}
+	}
+	var due []string
+	for k := range mine {
+		rec := as.Work[k]
+		if rec != nil && (rec.Escalated || now.Sub(rec.Last) < or(w.RemindAfter, 15*time.Minute)) {
+			continue
+		}
+		if rec != nil && rec.Count >= 1+w.maxReminders() {
+			if err := w.escalate(name, mine[k], rec, now); err != nil {
+				return err
+			}
+			rec.Escalated = true
+			r.Escalated = append(r.Escalated, name+"/"+mine[k].ID)
+			continue
+		}
+		due = append(due, k)
+	}
+	if len(due) == 0 {
+		return nil
+	}
+	sort.Slice(due, func(i, j int) bool {
+		a, b := mine[due[i]], mine[due[j]]
+		if !a.Updated.Equal(b.Updated) {
+			return a.Updated.Before(b.Updated)
+		}
+		return due[i] < due[j]
+	})
+	first := mine[due[0]]
+	line := fmt.Sprintf(`⏰ %s "%s" is waiting on you (%s for %s). Run: aw task show %s`,
+		first.ID, oneLine(first.Title, maxSubject), first.State, ago(now.Sub(first.Updated)), first.ID)
+	if len(due) > 1 {
+		var also []string
+		for _, k := range due[1:] {
+			also = append(also, mine[k].ID)
+		}
+		line += " (also " + strings.Join(also, ", ") + ")"
+	}
+	if err := w.Tmux.SendText(tmux.SessionName(name), oneLine(line, maxLine)); err != nil {
+		return err
+	}
+	for _, k := range due {
+		rec := as.Work[k]
+		if rec == nil {
+			rec = &workRec{}
+			as.Work[k] = rec
+		}
+		rec.Count++
+		rec.Last = now
+	}
+	r.Worked[name] = first.ID
+	return nil
+}
+
+func (w *Watcher) escalate(name string, t *task.Task, rec *workRec, now time.Time) error {
+	_, err := w.Store.Send(&mail.Message{From: mail.Watcher, To: w.managers(name), Kind: "status", Task: t.ID,
+		Subject: fmt.Sprintf("%s hasn't moved %s after %d nudges", name, t.ID, rec.Count),
+		Body: fmt.Sprintf("%s (%s) has been %s for %s and is %s's move. The watcher nudged %s %d times while it was idle, and it didn't move the task.\n"+
+			"Look at it with `aw peek %s`, then reassign, unblock or ask.\n",
+			t.ID, oneLine(t.Title, maxSubject), t.State, ago(now.Sub(t.Updated)), name, name, rec.Count, name)})
+	return err
+}
+
+// alerts mails the human once per episode about an agent stuck busy or at a prompt (D53).
+func (w *Watcher) alerts(name string, as *agentState, tasks []*task.Task, now time.Time, r *Report) error {
+	session := tmux.SessionName(name)
+	var screen string
+	if as.Status == "busy" && (as.PaneChecked.IsZero() || now.Sub(as.PaneChecked) >= or(w.StallCheck, time.Minute)) {
+		out, err := w.Tmux.Capture(session, 50, false)
+		if err != nil {
+			return err
+		}
+		screen = out
+		sum := sha256.Sum256([]byte(out))
+		if h := hex.EncodeToString(sum[:8]); h != as.PaneHash {
+			as.PaneHash, as.PaneSince = h, now
+			if as.Alert == "stalled" {
+				as.Alert, as.AlertSince = "", time.Time{}
+			}
+		}
+		as.PaneChecked = now
+	}
+	if as.Alert != "" {
+		return nil
+	}
+	var kind string
+	var since time.Time
+	switch {
+	case as.Status == "busy" && now.Sub(as.Since) >= or(w.BusyStall, 20*time.Minute) &&
+		!as.PaneSince.IsZero() && now.Sub(as.PaneSince) >= or(w.BusyStall, 20*time.Minute):
+		kind, since = "stalled", as.Since
+		if as.PaneSince.After(since) {
+			since = as.PaneSince
+		}
+	case as.Status == "waiting" && now.Sub(as.Since) >= or(w.WaitingAlert, 5*time.Minute):
+		kind, since = "waiting", as.Since
+	default:
+		return nil
+	}
+	if screen == "" {
+		out, err := w.Tmux.Capture(session, 50, false)
+		if err != nil {
+			return err
+		}
+		screen = out
+	}
+	var open []string
+	for _, t := range tasks {
+		if t.Open() && t.Owner == name {
+			open = append(open, fmt.Sprintf("%s %s (%s)", t.ID, oneLine(t.Title, maxSubject), t.State))
+		}
+	}
+	tasksText := "none"
+	if len(open) > 0 {
+		tasksText = strings.Join(open, "; ")
+	}
+	what := map[string]string{"stalled": "busy with an unchanged screen", "waiting": "waiting at a prompt"}[kind]
+	if _, err := w.Store.Send(&mail.Message{From: mail.Watcher, To: []string{mail.Human}, Kind: "status",
+		Subject: fmt.Sprintf("%s looks %s: %s for %s", name, kind, what, ago(now.Sub(since))),
+		Body: fmt.Sprintf("%s has been %s for %s. Its open tasks: %s.\nThe watcher doesn't type into it. Look with `aw attach %s` (or s in aw tui), and restart it with r if it's hung.\n\nLast lines of its screen:\n%s\n",
+			name, what, ago(now.Sub(since)), tasksText, name, tail(screen, 20))}); err != nil {
+		return err
+	}
+	as.Alert, as.AlertSince = kind, since
+	r.Alerted[name] = kind
+	return nil
+}
+
+// staleTasks mails about open, unblocked tasks that haven't changed for task_stale (D54).
+func (w *Watcher) staleTasks(st *state, tasks []*task.Task, now time.Time, r *Report) error {
+	if st.Stale == nil {
+		st.Stale = map[string]string{}
+	}
+	open := map[string]bool{}
+	for _, t := range tasks {
+		if !t.Open() || t.State == task.Blocked {
+			continue
+		}
+		open[t.ID] = true
+		key := t.State + "@" + t.Updated.UTC().Format(time.RFC3339Nano)
+		if now.Sub(t.Updated) < or(w.TaskStale, time.Hour) || st.Stale[t.ID] == key {
+			continue
+		}
+		movers := w.movers(t)
+		who := "nobody"
+		if len(movers) > 0 {
+			who = strings.Join(movers, ", ")
+		}
+		if _, err := w.Store.Send(&mail.Message{From: mail.Watcher, To: w.managers(movers...), Kind: "status", Task: t.ID,
+			Subject: fmt.Sprintf("%s has been %s for %s", t.ID, t.State, ago(now.Sub(t.Updated))),
+			Body: fmt.Sprintf("%s (%s) hasn't changed for %s. It's %s's move.\nCheck it with `aw task show %s`, then reassign, block or unblock it.\n",
+				t.ID, oneLine(t.Title, maxSubject), ago(now.Sub(t.Updated)), who, t.ID)}); err != nil {
+			return err
+		}
+		st.Stale[t.ID] = key
+		r.Stale = append(r.Stale, t.ID)
+	}
+	for id := range st.Stale {
+		if !open[id] {
+			delete(st.Stale, id)
+		}
+	}
+	return nil
+}
+
+// Ago is a short duration: 45s, 12m, 2h05m.
+func Ago(d time.Duration) string { return ago(d) }
+
+func ago(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	}
+	return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
+}
+
+// tail is the last n non-empty-trailing lines of a screen.
+func tail(screen string, n int) string {
+	lines := strings.Split(strings.TrimRight(screen, "\n "), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// nudge types one line into an idle agent's pane about unread mail it hasn't been told about.
+// It reports whether it typed anything.
+func (w *Watcher) nudge(name string, as *agentState, r *Report) (bool, error) {
+	unread, err := w.Store.List(name, true)
+	if err != nil {
+		return false, err
 	}
 	told := map[string]bool{}
 	for _, id := range as.Nudged {
@@ -248,16 +640,16 @@ func (w *Watcher) nudge(name string, as *agentState, r *Report) error {
 	}
 	as.Nudged = stillUnread // forget messages that have been read
 	if len(pending) == 0 || !w.mayNudge(name) {
-		return nil
+		return false, nil
 	}
 	if err := w.Tmux.SendText(tmux.SessionName(name), NudgeLine(pending)); err != nil {
-		return err
+		return false, err
 	}
 	for _, m := range pending {
 		as.Nudged = append(as.Nudged, m.ID)
 	}
 	r.Nudged[name] = len(pending)
-	return nil
+	return true, nil
 }
 
 func (w *Watcher) mayNudge(name string) bool {

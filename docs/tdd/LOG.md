@@ -1388,3 +1388,166 @@ The Phase 4b demo (a live run with real models) stays an operator task, not a TD
   - `:log` doesn't highlight new rows;
   - the thread text has no colour.
 - **Carried over:** the Phase 4b live demo; the cycle 10 harness items; the cycle 11 form follow-ups; `display-popup` attach; the qa fast-forward; CI after merge; `aw personas upgrade`; heuristic idle detection; the stuck-task alert; a control socket.
+
+---
+
+## Cycle 13: the watcher keeps agents working
+
+Spec: [keep-agents-working](../specs/keep-agents-working.md), §1–4 and §6 (the human took the proposed defaults, 2026-12-05). §5, the agent-watch skill, is cycle 14. TUI v2b moves to cycle 15.
+
+### Decisions made while planning (before any tests)
+- **D46 Each start is a new session, named in a file.**
+  - `Spawn` writes `state/<agent>.session.json`: a fresh random `id`, plus the rendered `kickoff` and `restart` lines. A disabled kickoff leaves both empty.
+  - The watcher compares that `id` with the one it last kicked off (`kicked` in `watcher.json`). A new id means a new session that needs its line.
+- **D47 Restart or first start.**
+  - The restart line goes to an agent whose earlier session the watcher already kicked off: after a crash, after `r` in the TUI, or after `aw down`/`aw up`. Otherwise it gets the first-start line.
+  - If `watcher.json` was lost, the agent gets the first-start line. That's harmless.
+- **D48 Kickoff uses the mail-nudge gate, and goes first.**
+  - It is sent when `mayNudge` is true: `idle`, or not `waiting` under `nudge = "always"`, and never under `off`.
+  - It's sent at most once per session id.
+  - Until a session has its kickoff, it gets no mail or work nudge, and a pass that sends a kickoff sends nothing else to that agent.
+- **D49 Persona `kickoff:`.**
+  - When absent, the built-in first-start line is used. A string is a template with the body's `Vars`. `""` turns off both lines.
+  - `Parse` checks the template by running it on empty `Vars`, so an unknown field fails at load.
+- **D50 Idle and busy time come from the watcher's own observations.**
+  - Each pass records the hook status and the status file's mtime. The mtime is used only as a change marker, never compared with the clock.
+  - `since` resets whenever either one changes, so a quick busy→idle turn between two passes still counts as fresh activity.
+- **D51 Whose move a task is** follows the spec table.
+  - Movers by capability are every agent with `merge`, `qa`, `accept` or `task.manage`.
+  - A task with no matching agent is nobody's move.
+- **D52 Work nudges.**
+  - Each agent keeps a record per `T-n@state`: how many nudges it got and when the last was sent.
+  - A task is *due* when it has no record, or when `remind_after` has passed since its last nudge.
+  - If the agent has been idle ≥ `idle_after` and some due task isn't escalated, it gets one line. The line names the oldest due task (by `updated`), lists the others, and counts a nudge against each one.
+  - A due task that has already had `1 + max_reminders` nudges is escalated instead: one `status` mail with `--task` to the `task.manage` holders, or to the human if the agent is one of them or there are none. After that it gets no more nudges.
+  - Records for tasks that changed state or are no longer the agent's move are dropped.
+  - Pending mail wins: if the agent gets a mail nudge in a pass, it gets no work nudge in the same pass.
+- **D53 Stuck alerts are mailed to the human, once per episode.**
+  - **Stalled:** `busy` for ≥ `busy_stall` with an unchanged pane. The pane hash is taken at most every `stall_check`, only for busy agents, from the last 50 lines.
+  - **Waiting:** `waiting` for ≥ `waiting_alert`.
+  - An episode ends when the status marker changes. A pane change also ends a stalled one.
+  - The mail body holds the agent's open tasks and the last 20 lines of the pane.
+  - `watcher.json` keeps `alert` and `alert_since` so `aw who` and the TUI can show it.
+- **D54 Stale tasks.**
+  - An open, unblocked task whose `updated` is older than `task_stale` gets one `status` mail, keyed on `id@state@updated`.
+  - It goes to the `task.manage` holders, or to the human when the task is their move or there are none.
+- **D55 Settings** are `idle_after`, `remind_after`, `max_reminders`, `busy_stall`, `stall_check`, `waiting_alert` and `task_stale`.
+  - The durations are written as Go strings ("3m"). A bad value is an error naming the key.
+  - `max_reminders = 0` is allowed (escalate on the first reminder), so an unset key is told apart from 0.
+- **D56 Every line typed into a pane goes through `oneLine`**, at most 300 runes for kickoff and work lines.
+
+### Plan
+- **K1 Spawn writes `session.json`:**
+  - The id is non-empty and differs on each Spawn.
+  - `kickoff` contains the agent's name, persona and prompt-file path. `restart` names `notes/<agent>.md`.
+- **K2 First start:**
+  - It's sent once, on the first idle pass. Status "" or `busy` under `idle` mode sends nothing.
+  - The same id on later passes sends nothing, and a new watcher (restart) also sends nothing (lifecycle, rule 11).
+- **K3 Restart line:** after a crash restart, the new session gets the restart line, not the first-start line, and once only. The same holds after `Stop` plus `Spawn` (the `aw down`/`up` path).
+- **K4 Ordering:**
+  - Unread mail at start: the first idle pass sends only the kickoff. The next sends the mail nudge.
+  - Never two lines in one pass.
+- **K5 Modes:** `nudge=off` sends no kickoff. `always` kicks off a busy agent but not a waiting one.
+- **K6 Persona `kickoff`:**
+  - `""` sends nothing, but mail nudges still work once the agent is idle, because a disabled kickoff counts as done.
+  - A custom template renders the agent name.
+  - `{{.Nope}}` fails `Parse` with an error naming `kickoff`.
+- **N1 Whose move:** a table test over each state, with one agent per persona. Only the mover gets the line (rule 37: each state's mover differs from the owner, apart from the owner rows).
+- **N2 Timing:**
+  - Idle 2m59s sends nothing, and 3m sends the line naming the oldest task, with `(also T-…)`.
+  - A status flip busy→idle between passes resets the timer (D50).
+- **N3 Reminders and escalation:**
+  - Nothing is sent within 15m. Reminders go out at 15m and 30m (`max_reminders` 2), then one mail to the orchestrator with `Task` set and kind `status`, then silence.
+  - A task state change resets the count.
+  - An escalation for the orchestrator's own task goes to the human.
+- **N4 Mail first:** idle with both pending mail and a due task sends the mail nudge only. The next pass sends the work line.
+- **N5 No work nudge** for `busy`, `waiting` or "" status, or under `nudge=off`.
+- **A1 Stalled:**
+  - Busy 20m with an unchanged screen: one mail to the human, with the screen tail and the task.
+  - A screen change inside the window resets it.
+  - The next pass sends no second mail. After recovery (status change), a new episode mails again.
+  - Capture runs at most once per `stall_check`.
+- **A2 Waiting:** waiting 5m sends one mail. 4m59s sends nothing.
+- **A3 Markers:** `watch.Alerts(stateFile)` returns `stalled`/`waiting` with `since`. They're cleared after recovery.
+- **T1 Stale:**
+  - An open task 60m old sends one mail to the orchestrator. A blocked one sends nothing.
+  - A `new` task (the orchestrator's move) goes to the human.
+  - A second pass sends nothing. A new `updated` mails again later.
+- **C1 Config:**
+  - The defaults are 3m, 15m, 2, 20m, 1m, 5m and 60m.
+  - Explicit values parse, `max_reminders = 0` is kept, and `idle_after = "soon"` errors naming `idle_after`.
+- **V1 `aw who`:** a stalled agent's STATUS shows `busy (stalled 25m)`, and `--json` has `alert`.
+- **V2 TUI:** the agent row's STATUS shows the alert text (`AgentRow.Alert`, set by the backend).
+- **V3 CLI wiring:** `aw watch --once` (CLI-level, rule 22) on a project with an idle, freshly started agent types the kickoff into its session.
+- **E1 Real tmux (rule 10):** in the existing shell-persona e2e, an agent started by `aw up` that reports `idle` shows the kickoff line in its pane after one `aw watch --once`.
+- **Fixture notes (rules 23, 28, 37):**
+  - The watch tests use built-in personas: architect has no capabilities, and orchestrator has `task.manage`. N1 needs the full team (every persona).
+  - Tasks come from `Watcher.Tasks`, a func the tests fill with `Updated` set from the fake clock.
+  - The status file is written by `SetHookStatus`, and each write changes the mtime.
+- **Existing tests touched (rule 27):**
+  - W2, W3, W4, W10, W10b, the nudge modes and the state-file test all expect a mail nudge on the first idle pass.
+  - They get a `fx.ready(name)` step: idle, tick, check the kickoff, then forget what was sent. W10 and W10b tick twice after the restart.
+- **Mutation targets (rule 33):**
+  - `id != kicked` → `==` (K2)
+  - restart line chosen when kicked is empty (K3)
+  - skip the "nothing else this pass" (K4)
+  - `>=` → `>` on idle_after (N2)
+  - escalate at `max_reminders` instead of `1+` (N3)
+  - pending mail doesn't win (N4)
+  - pane hash ignored (A1)
+  - blocked tasks included (T1)
+
+### Red
+- **Stubs first:** `Duration.UnmarshalText`, `RenderKickoff`, `Manager.Session` and `HookStatusStamp`, and the watcher fields, `Alert` and `Alerts`. Each returned a zero value, so every red failure was an assertion (rule 14). There were no panics.
+- **Fixture bug found in red (rule 23):** builder, reviewer and qa use worktrees, so `Spawn` failed with "needs a git repository". The watch fixture now makes a repository with one commit, with the user's git config ignored. That's the cycle 8 lesson again, this time in a package whose fixture had never needed git.
+
+### Green
+- `config`: seven settings with defaults. A negative `max_reminders` or a bad or non-positive duration is an error naming the key.
+- `persona`: `kickoff` (`*string`). `Parse` runs the template on empty `Vars`.
+- `agent`:
+  - `Spawn` writes `state/<agent>.session.json`.
+  - The default lines contain no quote characters, because the shell runtime types them into bash. E1 found that an apostrophe in "team's" left bash at a `>` continuation prompt. K1 now asserts this.
+  - `HookStatusStamp` is the mtime plus the inode, since a rename gives each report a new inode.
+- `watch`:
+  - `keep` handles a running agent in this order: observe → alerts → first line → mail → work.
+  - New: `movers`, `work`/`escalate`, `alerts` (capture and hash), `staleTasks`, and the exported `Alerts` and `Ago`.
+  - The manual-restart reset keeps `Kicked`, so `aw up x` after a failure still gets the restart line.
+- `cli`:
+  - The watcher reads the board and the timings. `printReport` prints kicked off, work nudge, escalated, ALERT and stale task.
+  - `aw who` has the STATUS suffix and `--json` `alert`, and the TUI's `AgentRow.Alert` is shown in STATUS.
+- **Fixture interference:** the tasks in alert and escalation tests were an hour old, so stale-task mail came into inboxes those tests counted. The fixture now sets `TaskStale` to 1000h, and T1 resets it to the default.
+- **Existing tests changed (rule 27):** W2, W3, W4, W10, W10b, the nudge modes, W11 (now V3), and X9 `TestE2ENudgeOnlyWhenIdle` (now E1). X9 wasn't in the planned list. The grep covered `internal/` but not `e2e/`.
+
+### Mutation (rule 33)
+
+| # | mutant | killed by |
+|---|---|---|
+| M1 | `id != kicked` → `==` | K2–K6 and 18 others |
+| M2 | restart line when never kicked | K2, K3, and others |
+| M3 | keep going after a kickoff | K4, V3, E1 |
+| M4 | idle_after `<` → `<=` | N1–N3 |
+| M5 | escalate after `max_reminders`, not `1+` | N3 |
+| M6 | mail nudge doesn't win | N4 |
+| M7 | pane hash ignored | A1, A1b, V1 |
+| M8 | blocked tasks reported stale | T1 |
+| M9 | status stamp ignored (D50) | N2, A1 |
+| M10 | a screen change keeps the stalled alert | **not caught at first.** A1b now has a stalled agent whose screen moves while it stays busy: the marker clears, and a new still spell alerts again. |
+
+- **Totals:** every package passes with `-race`, including e2e.
+
+### Retro
+**Went well**
+- **Building the kickoff from the session id** made restart detection one comparison, and it survives a watcher restart for free.
+- **The real-tmux check (rule 10) found a bug no unit test could:** quotes in a line typed into a shell.
+
+**Went badly**
+- **The rule 27 grep missed `e2e/`.** It searched where the code was, not where tests call the watcher through the binary.
+- **The planned fixtures didn't account for one feature's output reaching another's assertions** (stale-task mail in the alert tests). Every inbox-counting test had to be checked again.
+
+### Changes for the next cycles
+38. **The rule 27 grep runs over the whole repo, `e2e/` included,** for the user-visible strings a change touches (here "nudged", "new message").
+39. **When a feature sends mail or types into panes, the plan lists the existing tests that count those**, and the shared fixture turns the new feature off by default where it isn't the subject.
+
+### Known limitations (backlog)
+- **Untrusted text typed into a `shell`-runtime agent** (mail subjects and task titles in nudges) is still interpreted by bash. This predates cycle 13: control characters are removed, quotes aren't. It's a test-only runtime today.
+- Work nudges and kickoff need a hook status. Runtimes without one wait for heuristic idle detection (backlog since Phase 4).

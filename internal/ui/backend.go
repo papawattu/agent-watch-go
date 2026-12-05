@@ -14,6 +14,7 @@ type AgentRow struct {
 	Name, Persona string
 	State         string // running | exited | stopped | orphan
 	Status        string // hook status: busy | idle | waiting | error, or ""
+	Alert         string // the watcher's alert, e.g. "stalled 25m", or "" (D53)
 	Task          string // the agent's current task, or ""
 	Model         string
 	Runtime       string // effective runtime, "claude-code (fallback)" when it fell back
