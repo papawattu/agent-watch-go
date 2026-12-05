@@ -1,6 +1,6 @@
 # Spec: lessons — the team learns from its own mail, tools and token use
 
-**Status:** draft. The open decisions (Q1–Q6) need the human's answers. Author: Claude, 2026-12-05.
+**Status:** draft. The open decisions (Q1–Q6) need the human's answers. Author: Claude, 2026-12-05. **Builds on [token-observability](token-observability.md)** (phase 4c): §1 (attribution) and the token half of §2 now live there.
 
 ## Problem
 
