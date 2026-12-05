@@ -29,6 +29,13 @@ type binding struct {
 	run func(a *App, v *tableView, r row) tea.Cmd
 }
 
+// sortKey is a shift-letter sort on one column (D44). less compares rows in ascending order.
+type sortKey struct {
+	key, label string
+	col        int
+	less       func(x, y row) bool
+}
+
 // resource is the declarative part of a table view (PLAN §7.5).
 type resource struct {
 	name, crumb string
@@ -36,6 +43,8 @@ type resource struct {
 	wide        int // the column that shrinks first when space runs out
 	rows        func(a *App, scope string) []row
 	bindings    []binding // enter is bindings[0] when its key is "enter"
+	sorts       []sortKey
+	tail        bool // follow the last row, like kubectl get -w (D43)
 }
 
 // tableView is the one generic table: filtering, cursor and scrolling for any resource.
@@ -47,6 +56,8 @@ type tableView struct {
 	cursor int
 	key    string // the selected row's key (D25)
 	offset int
+	sortBy *sortKey
+	desc   bool
 }
 
 func newTable(res *resource, scope, filter string) *tableView {
@@ -64,6 +75,7 @@ func compileFilter(f string) (re *regexp.Regexp, exclude bool, err error) {
 
 // recompute rebuilds the rows and puts the cursor back on the same key if it is still there.
 func (v *tableView) recompute(a *App) {
+	atEnd := len(v.rows) == 0 || v.cursor >= len(v.rows)-1
 	all := v.res.rows(a, v.scope)
 	v.rows = all
 	if v.filter != "" {
@@ -75,6 +87,19 @@ func (v *tableView) recompute(a *App) {
 				}
 			}
 		}
+	}
+	if sk := v.sortBy; sk != nil {
+		// Stable, so ties keep the default order in both directions.
+		sort.SliceStable(v.rows, func(i, j int) bool {
+			if v.desc {
+				return sk.less(v.rows[j], v.rows[i])
+			}
+			return sk.less(v.rows[i], v.rows[j])
+		})
+	}
+	if v.res.tail && atEnd {
+		v.move(len(v.rows) - 1)
+		return
 	}
 	for i, r := range v.rows {
 		if r.key == v.key {
@@ -127,6 +152,15 @@ func (v *tableView) hints() []hint {
 	return append(hs, hint{"/", "Filter"}, hint{":", "Command"}, hint{"?", "Help"})
 }
 
+// helpHints adds the sort keys, which only the help lists: the header has no room for them.
+func (v *tableView) helpHints() []hint {
+	hs := v.hints()
+	for _, sk := range v.res.sorts {
+		hs = append(hs, hint{sk.key, "Sort " + sk.label})
+	}
+	return hs
+}
+
 func (v *tableView) handle(a *App, k tea.KeyMsg) (tea.Cmd, bool) {
 	switch k.String() {
 	case "j", "down":
@@ -147,6 +181,15 @@ func (v *tableView) handle(a *App, k tea.KeyMsg) (tea.Cmd, bool) {
 				return b.run(a, v, r), true
 			}
 		}
+		for i := range v.res.sorts {
+			if sk := &v.res.sorts[i]; sk.key == k.String() {
+				// The first press sorts ascending; the same key again reverses (D44).
+				v.desc = v.sortBy == sk && !v.desc
+				v.sortBy = sk
+				v.recompute(a)
+				return nil, true
+			}
+		}
 		return nil, false
 	}
 	return nil, true
@@ -159,9 +202,19 @@ func (v *tableView) body(a *App, w, h int) []string {
 	if h <= 0 {
 		return nil
 	}
-	n := len(v.res.cols)
+	// The header as drawn: the sorted column carries its arrow, and its width counts (D44).
+	cols := v.res.cols
+	if v.sortBy != nil {
+		cols = append([]string{}, cols...)
+		arrow := "↑"
+		if v.desc {
+			arrow = "↓"
+		}
+		cols[v.sortBy.col] += arrow
+	}
+	n := len(cols)
 	widths := make([]int, n)
-	for i, c := range v.res.cols {
+	for i, c := range cols {
 		widths[i] = ansi.StringWidth(c)
 	}
 	for _, r := range v.rows {
@@ -208,7 +261,7 @@ func (v *tableView) body(a *App, w, h int) []string {
 		}
 		return fit(b.String(), w)
 	}
-	out := []string{headerStyle.Render(line(v.res.cols))}
+	out := []string{headerStyle.Render(line(cols))}
 	visible := h - 1
 	if v.cursor < v.offset {
 		v.offset = v.cursor
@@ -232,7 +285,93 @@ func (v *tableView) body(a *App, w, h int) []string {
 
 // The resources (PLAN §7.2).
 
-var agentsRes, tasksRes, mailRes *resource
+var agentsRes, tasksRes, mailRes, threadsRes, logRes *resource
+
+// byCell sorts by the text of one column.
+func byCell(i int) func(x, y row) bool {
+	return func(x, y row) bool { return x.cells[i] < y.cells[i] }
+}
+
+// uniqueMail is every message once (a message delivered to several mailboxes is one message),
+// oldest first (D42, D43).
+func uniqueMail(all []MailRow) []MailRow {
+	seen := map[string]bool{}
+	var out []MailRow
+	for _, m := range all {
+		if !seen[m.ID] {
+			seen[m.ID] = true
+			out = append(out, m)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].Date.Equal(out[j].Date) {
+			return out[i].Date.Before(out[j].Date)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func rootOf(m MailRow) string {
+	if m.Root != "" {
+		return m.Root
+	}
+	return m.ID
+}
+
+// threadRows groups mail into conversations by root, newest conversation first (D42).
+func threadRows(a *App, _ string) []row {
+	type conv struct {
+		subject string
+		people  map[string]bool
+		msgs    []MailRow
+	}
+	convs := map[string]*conv{}
+	var order []string
+	for _, m := range uniqueMail(a.snap.Mail) {
+		root := rootOf(m)
+		c := convs[root]
+		if c == nil {
+			c = &conv{subject: m.Subject, people: map[string]bool{}}
+			convs[root] = c
+			order = append(order, root)
+		}
+		if m.ID == root {
+			c.subject = m.Subject
+		}
+		c.people[m.From] = true
+		for _, t := range m.To {
+			c.people[t] = true
+		}
+		c.msgs = append(c.msgs, m)
+	}
+	var out []row
+	for _, root := range order {
+		c := convs[root]
+		last := c.msgs[len(c.msgs)-1]
+		var people []string
+		for p := range c.people {
+			people = append(people, p)
+		}
+		sort.Strings(people)
+		out = append(out, row{key: root, data: last, cells: []string{
+			c.subject, strings.Join(people, ", "), strconv.Itoa(len(c.msgs)), last.From, age(a.now(), last.Date)}})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].data.(MailRow).Date.After(out[j].data.(MailRow).Date)
+	})
+	return out
+}
+
+// logRows is all mail oldest first (D43).
+func logRows(a *App, _ string) []row {
+	var out []row
+	for _, m := range uniqueMail(a.snap.Mail) {
+		out = append(out, row{key: m.ID, bold: mailBold(m), data: m, cells: []string{
+			m.Date.Local().Format("15:04:05"), m.From, strings.Join(m.To, ","), m.Subject, dash(m.Kind)}})
+	}
+	return out
+}
 
 func init() {
 	agentsRes = &resource{
@@ -280,6 +419,12 @@ func init() {
 			{hint{"t", "Tasks"}, func(a *App, _ *tableView, r row) tea.Cmd {
 				return a.push(newTable(tasksRes, "", regexp.QuoteMeta(r.key)))
 			}},
+		},
+		sorts: []sortKey{
+			{"N", "name", 0, byCell(0)},
+			{"S", "status", 3, byCell(3)},
+			{"U", "unread", 7, func(x, y row) bool { return x.data.(AgentRow).Unread < y.data.(AgentRow).Unread }},
+			{"A", "activity", 8, func(x, y row) bool { return x.data.(AgentRow).Activity.Before(y.data.(AgentRow).Activity) }},
 		},
 	}
 	tasksRes = &resource{
@@ -341,6 +486,11 @@ func init() {
 				return nil
 			}},
 		},
+		sorts: []sortKey{
+			{"S", "state", 2, byCell(2)},
+			{"O", "owner", 3, byCell(3)},
+			{"A", "age", 6, func(x, y row) bool { return x.data.(*task.Task).Created.Before(y.data.(*task.Task).Created) }},
+		},
 	}
 	mailRes = &resource{
 		name: "Mail", crumb: "mail",
@@ -383,6 +533,62 @@ func init() {
 			}},
 			{hint{"R", "Reply"}, func(a *App, _ *tableView, r row) tea.Cmd { return a.reply(r.data.(MailRow)) }},
 			{hint{"m", "Mail"}, func(a *App, _ *tableView, r row) tea.Cmd { a.openForm(composeForm("", "")); return nil }},
+			{hint{"t", "Thread"}, func(a *App, _ *tableView, r row) tea.Cmd {
+				m := r.data.(MailRow)
+				return a.push(newThread(m.Box, m.ID))
+			}},
+			{hint{"u", "Read/Unread"}, func(a *App, _ *tableView, r row) tea.Cmd {
+				m := r.data.(MailRow)
+				done := "marked " + r.key + " read"
+				if m.Seen {
+					done = "marked " + r.key + " unread"
+				}
+				return act(done, func() error { return a.b.SetSeen(m.Box, m.ID, !m.Seen) })
+			}},
+			{hint{"F", "Flag"}, func(a *App, _ *tableView, r row) tea.Cmd {
+				m := r.data.(MailRow)
+				done := "flagged " + r.key
+				if m.Flagged {
+					done = "unflagged " + r.key
+				}
+				return act(done, func() error { return a.b.SetFlagged(m.Box, m.ID, !m.Flagged) })
+			}},
+			{hint{"ctrl+d", "Delete"}, func(a *App, _ *tableView, r row) tea.Cmd {
+				m := r.data.(MailRow)
+				// Moves it to trash/ (D41); No is the default, as for kill (D23).
+				a.ask("Delete "+r.key+"?", func() error { return a.b.Delete(m.Box, m.ID) }, "deleted "+r.key)
+				return nil
+			}},
+		},
+		sorts: []sortKey{
+			{"M", "mailbox", 0, byCell(0)},
+			{"S", "subject", 2, byCell(2)},
+			{"A", "age", 6, func(x, y row) bool { return x.data.(MailRow).Date.Before(y.data.(MailRow).Date) }},
+		},
+	}
+	threadsRes = &resource{
+		name: "Threads", crumb: "threads",
+		cols: []string{"SUBJECT", "PARTICIPANTS", "MSGS", "LAST", "AGE"},
+		wide: 0,
+		rows: threadRows,
+		bindings: []binding{
+			{hint{"enter", "Thread"}, func(a *App, _ *tableView, r row) tea.Cmd { return a.push(newThread("", r.key)) }},
+		},
+	}
+	logRes = &resource{
+		name: "Log", crumb: "log",
+		cols: []string{"TIME", "FROM", "TO", "SUBJECT", "KIND"},
+		wide: 3,
+		tail: true,
+		rows: logRows,
+		bindings: []binding{
+			{hint{"enter", "Read"}, func(a *App, _ *tableView, r row) tea.Cmd {
+				m := r.data.(MailRow)
+				return a.push(newMessage(m.Box, m.ID))
+			}},
+			{hint{"t", "Thread"}, func(a *App, _ *tableView, r row) tea.Cmd {
+				return a.push(newThread("", r.data.(MailRow).ID))
+			}},
 		},
 	}
 }

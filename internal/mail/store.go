@@ -398,10 +398,26 @@ func (s *Store) Reply(box, ref string, r Message) (*Message, error) {
 
 // Thread returns every message in box (inbox and sent) in the same conversation as ref.
 func (s *Store) Thread(box, ref string) ([]Entry, error) {
-	all, err := s.scan(box, "new", "cur", "sent")
-	if err != nil {
-		return nil, err
+	return s.Conversation([]string{box}, ref)
+}
+
+// Conversation is Thread across several mailboxes: every message of ref's thread found in any
+// of them (inbox and sent), once each, oldest first (D42).
+func (s *Store) Conversation(boxes []string, ref string) ([]Entry, error) {
+	var all []Entry
+	for _, box := range boxes {
+		es, err := s.scan(box, "new", "cur", "sent")
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, es...)
 	}
+	sort.SliceStable(all, func(i, j int) bool {
+		if !all[i].sentAt.Equal(all[j].sentAt) {
+			return all[i].sentAt.Before(all[j].sentAt)
+		}
+		return all[i].Message.ID < all[j].Message.ID
+	})
 	e, err := pick(all, ref)
 	if err != nil {
 		return nil, err
@@ -421,4 +437,48 @@ func (s *Store) Thread(box, ref string) ([]Entry, error) {
 		}
 	}
 	return out, nil
+}
+
+// SetFlag turns a Maildir flag (S seen, F flagged, R replied) on or off for an inbox message (D41).
+func (s *Store) SetFlag(box, ref string, flag byte, on bool) (Entry, error) {
+	e, err := s.Get(box, ref)
+	if err != nil {
+		return e, err
+	}
+	if on {
+		return s.addFlag(e, flag)
+	}
+	dir, name := filepath.Split(e.path)
+	base, flags, _ := strings.Cut(name, ":2,")
+	flags = strings.ReplaceAll(flags, string(flag), "")
+	newPath := filepath.Join(filepath.Dir(filepath.Clean(dir)), "cur", base+":2,"+flags)
+	if newPath != e.path {
+		if err := os.Rename(e.path, newPath); err != nil {
+			return e, err
+		}
+		e.path = newPath
+	}
+	switch flag {
+	case 'S':
+		e.Seen = false
+	case 'F':
+		e.Flagged = false
+	case 'R':
+		e.Replied = false
+	}
+	return e, nil
+}
+
+// Delete moves an inbox message to <box>/trash/ (D41). Nothing is removed, and List and Thread
+// don't look there.
+func (s *Store) Delete(box, ref string) error {
+	e, err := s.Get(box, ref)
+	if err != nil {
+		return err
+	}
+	trash := filepath.Join(s.Root, box, "trash")
+	if err := os.MkdirAll(trash, 0o755); err != nil {
+		return err
+	}
+	return os.Rename(e.path, filepath.Join(trash, filepath.Base(e.path)))
 }

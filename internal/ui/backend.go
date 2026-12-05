@@ -25,6 +25,7 @@ type AgentRow struct {
 // MailRow is one message in one mailbox.
 type MailRow struct {
 	Box, ID, From, Subject, Kind, Task string
+	Root                               string // the thread's first message ID (D42)
 	To                                 []string
 	Date                               time.Time
 	Seen, Flagged                      bool
@@ -61,6 +62,13 @@ type Backend interface {
 	Block(id, note string) error
 	Unblock(id string) error
 	Diff(id string) (string, error)
+	// SetSeen, SetFlagged and Delete change one message in any mailbox (D41).
+	SetSeen(box, id string, seen bool) error
+	SetFlagged(box, id string, flagged bool) error
+	Delete(box, id string) error
+	// Thread is the conversation of message id: box's view (inbox and sent), or with box ""
+	// the whole conversation across every mailbox (D42).
+	Thread(box, id string) (string, error)
 }
 
 // Outgoing is a new message from the human.

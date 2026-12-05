@@ -1219,3 +1219,172 @@ Scope is the cycle 9 backlog that cycle 10 moved here.
   - `Cc` and `Priority` in the form;
   - `:mail` completion for the `@persona`/`@team` addresses.
 - Carried over: `display-popup` attach, the cycle 10 harness items, the qa fast-forward, CI after merge, `scripts/demo.sh`, `aw personas upgrade`, heuristic idle detection, the stuck-task alert, and a control socket.
+
+## Cycle 12: TUI v2a (mail actions, threads, log, sorting)
+
+Scope is the mail-and-conversation half of PLAN Phase 3b:
+- mail row actions (`t`, `u`, `F`, `ctrl-d`);
+- the `:threads` and `:log` views;
+- sort keys and `ctrl-r`.
+
+**Moved to cycle 13:** skins and `[ui]` config, number-key scopes and favourites, marking with `space`, and the `:personas`/`:team`/`:groups`/`:nudges` views.
+The Phase 4b demo (a live run with real models) stays an operator task, not a TDD cycle.
+
+### Decisions made while planning (before any tests)
+- **D41 Mail flags are explicit actions, allowed in any mailbox.**
+  - `u` toggles read/unread and `F` toggles the flag.
+  - `ctrl-d` deletes, which moves the file to `<box>/trash/`. Nothing is removed, and it asks first: No is the default (D23).
+  - D26 still holds. *Looking* never changes an agent's mailbox, but these are deliberate operator actions. Marking an agent's mail unread can make the watcher nudge it again, which is the point of marking it.
+  - The store gets `SetFlag(box, id, flag, on)` and `Delete(box, id)`. `List` and `Thread` ignore `trash/`.
+- **D42 Threads are grouped by root**: the first `References` entry, else the message's own ID.
+  - A message delivered to several mailboxes is one message (deduplicated by ID).
+  - `t` on a mail row shows that mailbox's view of the thread (inbox and sent, `Store.Thread`).
+  - `:threads` lists conversations across every mailbox, and `enter` shows the thread across all mailboxes. `Thread("", id)` means all.
+  - Columns: SUBJECT (of the root, or the first message seen), PARTICIPANTS, MSGS, LAST (the last sender), AGE (of the last message), newest first.
+- **D43 `:log` is all mail oldest-first, and follows the end** like `kubectl get events -w`.
+  - The cursor starts on the newest row. After a refresh it moves to the new last row if it was on the last row.
+  - If you moved up, it stays on its row (D25).
+  - Columns: TIME, FROM, TO, SUBJECT, KIND.
+- **D44 Sorting is `shift-<letter>`** on columns each resource names.
+  - Agents: N name, S status, A activity, U unread. Tasks: S state, O owner, A age. Mail: M mailbox, S subject, A age.
+  - The first press sorts ascending; pressing again reverses it. The header marks the column `↑` or `↓`.
+  - Age sorts by the real time, not the text. Ties keep the default order. The cursor keeps its row (D25).
+  - Letters already bound (`D`, `R`, `F`, `N`) aren't used for sorting.
+- **D45 `ctrl-r` reloads now**, without waiting for the tick.
+
+### Plan
+- **S1 store flags:**
+  - `SetFlag(box, id, 'S', false)` makes a read message unread: `List(box, true)` includes it again, and the file name has no `S`.
+  - `F` on, then off, round-trips.
+  - Other flags are kept.
+  - An unknown ID gives `ErrNotFound`.
+- **S2 store delete:**
+  - `Delete` moves the file to `trash/`, under the same name.
+  - `List` and `Thread` no longer return it.
+  - Deleting twice gives `ErrNotFound`.
+- **U1 `t`** on a mail row pushes `Thread(box/id)`. The crumb is `thread`.
+- **U2 `u`:**
+  - On a read row it calls `SetSeen(box, id, false)`, and on an unread row `SetSeen(…, true)`.
+  - `F` calls `SetFlagged` with the opposite of the row's flag.
+  - Each reloads (rule 28).
+- **U3 `ctrl-d` on mail (D41, rule 25):**
+  - It asks `Delete reviewer/m1?`.
+  - `n`, `esc` and `enter` call nothing.
+  - `y` calls `Delete` once.
+- **U4 `:threads`/`:th` (D42):**
+  - A fixture with a two-message thread, one copy delivered to two mailboxes, and a lone message gives two rows: `MSGS` 2 and 1.
+  - PARTICIPANTS is sorted and unique, LAST is the last sender, and the newest thread is first.
+  - `enter` calls `Thread("", <root>)`.
+- **U5 `:log` (D43):**
+  - Rows run oldest to newest with no duplicate IDs, and the cursor is on the last row.
+  - A refresh adding a newer message moves the cursor to it.
+  - After `k`, a refresh keeps the cursor's row.
+- **U6 sort (D44):**
+  - `N` sorts names ascending and shows `NAME↑`; pressing it again gives descending and `NAME↓`.
+  - `U` puts the most unread last, and then first.
+  - `A` sorts by the real activity time: 2s ago comes after 4m ago when ascending by time.
+  - The cursor keeps its agent.
+  - On mail, `F` still flags and doesn't sort.
+- **U7 `ctrl-r`** makes exactly one Load call.
+- **U8 Help** lists `t`, `u`, `F`, `ctrl-d` on mail, and the sort keys (`<N>` Sort name and so on).
+- **C9 CLI backend, with the real store:**
+  - `SetSeen`, `SetFlagged` and `Delete` act on the named mailbox.
+  - `Thread(box, id)` is that mailbox's view.
+  - `Thread("", id)` gathers the conversation from every mailbox, deduplicated, in time order.
+  - `Load` fills `MailRow.Root`.
+- **No new E2E (rule 10 checked):** the new keys are plain runes plus `ctrl-d`/`ctrl-r` through the same Bubble Tea input that X9 and X11 already drive in a real terminal.
+- **Fixture notes (rules 23, 28, 34):**
+  - The UI fixture's mail is `m1` (reviewer, seen) and `m2` (human, unread). U4 and U5 add their own rows with `Root`.
+  - Assertions that count rows use the table's title count, `Threads(all)[2]`, not screen text (rule 34).
+  - C9 sends real mail, so the IDs come from the store; the test reads them back.
+- **Existing tests touched (rules 27 and 31):**
+  - `MailRow` gains `Root`, a zero value for existing fixtures.
+  - The mail view's `F` hint is new.
+  - Nothing else uses shift-letters.
+  - `TestKillAndRestartAskFirst` covers the shared dialog, and delete reuses it.
+- **Environment-dependent branches (rule 29):** none new.
+- **Mutation targets, each with its test (rules 33 and 36):**
+
+  | mutant | killed by |
+  |---|---|
+  | unread toggle always marks read | U2 |
+  | delete removes instead of moving | S2 |
+  | List still shows trash | S2 |
+  | delete without asking (`y` default) | U3 |
+  | threads not deduplicated by ID | U4 |
+  | root from the message ID only | U4 / C9 |
+  | log doesn't follow the end | U5 |
+  | log follows even after moving up | U5 |
+  | second press doesn't reverse | U6 |
+  | age sorted as text | U6 |
+  | sort loses the cursor's row | U6 |
+  | `Thread("")` only reads one mailbox | C9 |
+
+### Red
+- **Stubs:**
+  - `Store.SetFlag`/`Delete` returning zero values;
+  - four `Backend` methods (`SetSeen`, `SetFlagged`, `Delete`, `Thread`);
+  - `MailRow.Root`, plus the matching fake and CLI stubs.
+- **11 tests failed:** 2 store (S1, S2), 8 UI (U1–U8) and 1 CLI backend (C9). No panics: `TestThreadsView` asserts the row keys before it indexes a row (rule 30).
+
+### Green
+- **store:**
+  - `SetFlag` adds through the existing `addFlag`, or removes the letter from the file name.
+  - `Delete` renames the file into `trash/`.
+  - `Thread` became a one-mailbox `Conversation`. The new `Conversation(boxes, ref)` merges several mailboxes in send order and deduplicates; `Thread("")` in the backend uses it.
+- **ui:**
+  - Resources declare `sorts`; a shift-letter sets or reverses them. The sort is stable, and the cursor keeps its row (D25).
+  - Resources also declare `tail`, and the table remembers whether the cursor was on the last row (D43).
+  - The sort keys show only in the help (`helpHints`): the header has no room, and the agents golden is unchanged.
+  - New: the mail bindings `t`, `u`, `F` and `ctrl-d`; the `threadsRes`/`logRes` resources built on `uniqueMail`; the thread view; `ctrl-r`. `:threads`/`:th` and `:log` are in the commands and in completion.
+- **cli:** `Load` fills `Root`. The four backend methods go to the store, and `Thread` prints a conversation.
+- **Failures while getting to green:**
+  1. **Code bug: the sort arrow was cut off.** Column widths came from the plain column names, so `ACTIVE↑` was truncated to `ACTIV…`. Widths now come from the header as drawn. U6's `has("ACTIVE↑")` caught it.
+  2. **My own edit tool turned `\\n` into real newlines.** A Python `re.sub` replacement string broke three Go string literals. The compiler caught it at once. From now on I use plain `str.replace` for code edits.
+- **Rule 24 reread:**
+  - Kept, with assertions: `enter` and `t` on `:log` (both in PLAN §7.2, missed in my plan).
+  - Covered through C9: `Store.Conversation` is a new public store function.
+  - Display only: the flash texts of `u` and `F`.
+
+### Refactor and mutation check
+- `Thread` is now a one-mailbox `Conversation`, so there's one thread algorithm.
+- Mutation (rule 16), 13 mutants, all compiling (rule 36):
+
+| # | mutant | killed by |
+|---|---|---|
+| M1 | `u` always marks read | U2 |
+| M2 | delete removes the file | S2 |
+| M3 | List shows trash | S2, C9 |
+| M4 | delete without asking | U3 |
+| M5 | not deduplicated by ID | U4, U5 |
+| M6a | root ignored in the UI | U4 |
+| M6b | root from the message's own ID only (backend) | C9 |
+| M7 | log doesn't follow | U5 |
+| M8 | log follows after moving up | U5 |
+| M9 | second press doesn't reverse | U6 |
+| M10 | age sorted as text | U6 |
+| M11 | sort loses the cursor's row | U6, V3 |
+| M12 | `Thread("")` reads only the human's mailbox | **not caught at first.** In C9, the human's mailbox alone held the whole Plan thread, so "all mailboxes" and "the human's" looked the same. C9 now also asks for the reviewer→architect thread, which the human isn't part of. Now caught. |
+
+- **Totals:** 214 top-level tests pass (`-race`). The E2E tests were stable over 3 runs, and no tmux servers leaked.
+
+### Retro
+**Went well**
+- **Rule 33 named a test for every target**, and 12 of 13 died at once.
+- **The sort-arrow bug was caught by a plain `has` on the screen.** A test of the rows alone would have passed.
+- **Pulling the thread code into `Conversation`** kept one algorithm, instead of a backend loop gluing per-mailbox threads together.
+
+**Went badly**
+- **M12: the fixture couldn't tell the two behaviours apart.** The test checked "the whole thread", but the thread sat entirely inside the one mailbox the mutant still read. This is the cycle 9 M20 lesson again, at the fixture level: the data has to differ between the right answer and the plausible wrong one.
+- **Tooling slip:** `re.sub` treats escapes in its replacement text, which no test was needed to catch, but it cost a round trip.
+
+### Changes for the next cycles
+37. **For each "it reads from all X" or "it combines X" behaviour, the fixture holds an item that only the wider source has.** Write down, in the plan, which item would be missing under the narrow, wrong implementation.
+
+### Known limitations (backlog)
+- **Cycle 13 (TUI v2b):** skins and `[ui]` config, number-key scopes and favourites, marking with `space` for bulk actions, the `:personas`/`:team`/`:groups`/`:nudges` views, `e` edit, and RESTARTS/AGE columns.
+- **Mail:**
+  - no `trash` view or undelete (the files are in `<box>/trash/`);
+  - `:log` doesn't highlight new rows;
+  - the thread text has no colour.
+- **Carried over:** the Phase 4b live demo; the cycle 10 harness items; the cycle 11 form follow-ups; `display-popup` attach; the qa fast-forward; CI after merge; `aw personas upgrade`; heuristic idle detection; the stuck-task alert; a control socket.

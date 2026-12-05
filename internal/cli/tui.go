@@ -73,7 +73,11 @@ func (b *tuiBackend) Load() (ui.Snapshot, error) {
 		}
 		for _, e := range es {
 			m := e.Message
-			s.Mail = append(s.Mail, ui.MailRow{Box: box, ID: m.ID, From: m.From, To: m.To, Subject: m.Subject,
+			root := m.ID
+			if len(m.References) > 0 {
+				root = m.References[0]
+			}
+			s.Mail = append(s.Mail, ui.MailRow{Box: box, ID: m.ID, Root: root, From: m.From, To: m.To, Subject: m.Subject,
 				Kind: m.Kind, Task: m.Task, Date: m.Date, Seen: e.Seen, Flagged: e.Flagged})
 			if !e.Seen {
 				for i := range s.Agents {
@@ -295,6 +299,41 @@ func (b *tuiBackend) Diff(id string) (string, error) {
 		return "", fmt.Errorf("%s has no branch (it gets one when its owner starts it)", id)
 	}
 	return workspace.Diff(b.p.Root, b.p.Config.Settings.IntegrationBranch, t.Branch)
+}
+
+// SetSeen, SetFlagged and Delete are explicit operator actions, allowed in any mailbox (D41).
+func (b *tuiBackend) SetSeen(box, id string, seen bool) error {
+	_, err := b.p.Store.SetFlag(box, id, 'S', seen)
+	return err
+}
+
+func (b *tuiBackend) SetFlagged(box, id string, on bool) error {
+	_, err := b.p.Store.SetFlag(box, id, 'F', on)
+	return err
+}
+
+func (b *tuiBackend) Delete(box, id string) error { return b.p.Store.Delete(box, id) }
+
+// Thread is box's view of the conversation, or with box "" all of it (D42).
+func (b *tuiBackend) Thread(box, id string) (string, error) {
+	boxes := []string{box}
+	if box == "" {
+		boxes = b.boxes()
+	}
+	es, err := b.p.Store.Conversation(boxes, id)
+	if err != nil {
+		return "", fmt.Errorf("thread %s: %w", id, err)
+	}
+	var w bytes.Buffer
+	for i, e := range es {
+		if i > 0 {
+			w.WriteString("\n")
+		}
+		m := e.Message
+		fmt.Fprintf(&w, "── %s  %s → %s: %s\n", m.Date.Local().Format("2006-01-02 15:04"), m.From, strings.Join(m.To, ", "), m.Subject)
+		w.WriteString(strings.TrimRight(m.Body, "\n") + "\n")
+	}
+	return w.String(), nil
 }
 
 func tuiCmd(d Deps) *cobra.Command {

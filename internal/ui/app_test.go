@@ -120,6 +120,24 @@ func (f *fake) Diff(id string) (string, error) {
 	return f.texts[k], nil
 }
 
+func (f *fake) SetSeen(box, id string, seen bool) error {
+	f.calls = append(f.calls, fmt.Sprintf("seen %s/%s %v", box, id, seen))
+	return f.actErr
+}
+func (f *fake) SetFlagged(box, id string, on bool) error {
+	f.calls = append(f.calls, fmt.Sprintf("flag %s/%s %v", box, id, on))
+	return f.actErr
+}
+func (f *fake) Delete(box, id string) error {
+	f.calls = append(f.calls, "delete "+box+"/"+id)
+	return f.actErr
+}
+func (f *fake) Thread(box, id string) (string, error) {
+	k := "thread " + box + "/" + id
+	f.calls = append(f.calls, k)
+	return f.texts[k], nil
+}
+
 func (f *fake) count(prefix string) int {
 	n := 0
 	for _, c := range f.calls {

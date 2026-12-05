@@ -89,7 +89,7 @@ type actionMsg struct {
 
 var globalKeys = []hint{
 	{":", "Command"}, {"/", "Filter"}, {"esc", "Back"}, {"?", "Help"},
-	{"j/k", "Down/Up"}, {"g/G", "Top/Bottom"}, {"ctrl+c", "Quit"},
+	{"j/k", "Down/Up"}, {"g/G", "Top/Bottom"}, {"ctrl+r", "Refresh"}, {"ctrl+c", "Quit"},
 }
 
 func New(b Backend, o Options) *App {
@@ -279,7 +279,13 @@ func (a *App) keyMsg(k tea.KeyMsg) tea.Cmd {
 		if _, ok := a.top().(*textView); ok && strings.HasPrefix(a.top().title(), "Help(") {
 			return nil
 		}
-		return a.push(newHelp(a.top().crumb(), a.top().hints(), globalKeys))
+		hs := a.top().hints()
+		if t, ok := a.top().(*tableView); ok {
+			hs = t.helpHints()
+		}
+		return a.push(newHelp(a.top().crumb(), hs, globalKeys))
+	case "ctrl+r":
+		return a.load() // D45: now, not at the next tick
 	case "esc":
 		if t, ok := a.top().(*tableView); ok && t.filter != "" {
 			t.filter = ""
@@ -350,7 +356,7 @@ func (a *App) setFilter(t *tableView, f string) bool {
 }
 
 // commands are what : completes (D38); aliases still run but aren't offered.
-var commands = []string{"agents", "tasks", "mail", "inbox", "quit"}
+var commands = []string{"agents", "tasks", "mail", "inbox", "threads", "log", "quit"}
 
 // complete is tab in : (D38): a command name, or a mailbox after "mail ".
 func (a *App) complete() {
@@ -415,6 +421,10 @@ func (a *App) run(line string) tea.Cmd {
 		v = newTable(mailRes, arg, "")
 	case "inbox", "i":
 		v = newTable(mailRes, "human", "")
+	case "threads", "th":
+		v = newTable(threadsRes, "", "")
+	case "log":
+		v = newTable(logRes, "", "")
 	default:
 		a.flashError(fmt.Sprintf("unknown command %q", f[0]))
 		return nil

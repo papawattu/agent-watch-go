@@ -52,6 +52,16 @@ func newDiff(id string) *textView {
 		load: func(a *App, _ int) (string, error) { return a.b.Diff(id) }}
 }
 
+// newThread shows a conversation: box's view of it, or with box "" all of it (D42).
+func newThread(box, id string) *textView {
+	scope := box
+	if scope == "" {
+		scope = "all"
+	}
+	return &textView{name: "Thread(" + scope + "/" + id + ")", crumbS: "thread", keys: textKeys,
+		load: func(a *App, _ int) (string, error) { return a.b.Thread(box, id) }}
+}
+
 func newMessage(box, id string) *textView {
 	return &textView{name: "Message(" + box + "/" + id + ")", crumbS: "message", box: box, id: id,
 		keys:  append([]hint{{"R", "Reply"}}, textKeys...),
