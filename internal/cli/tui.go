@@ -16,6 +16,7 @@ import (
 	"agent-watch/internal/task"
 	"agent-watch/internal/tmux"
 	"agent-watch/internal/ui"
+	"agent-watch/internal/workspace"
 )
 
 // tuiBackend is the real ui.Backend, built on the loaded project (D21).
@@ -251,6 +252,49 @@ func (b *tuiBackend) Open(box, id string) (string, error) {
 	var w bytes.Buffer
 	printMessage(&w, e.Message)
 	return w.String(), nil
+}
+
+// Send sends mail from the human, with the same addressing and policy as aw mail send (D35).
+func (b *tuiBackend) Send(m ui.Outgoing) error {
+	_, err := b.p.Store.Send(&mail.Message{From: mail.Human, To: m.To, Subject: m.Subject, Kind: m.Kind,
+		Task: m.Task, Body: m.Body})
+	return err
+}
+
+// Reply replies from the human's mailbox only: the store replies as the mailbox's owner (D36).
+func (b *tuiBackend) Reply(box, id, kind, body string) error {
+	if box != mail.Human {
+		return fmt.Errorf("reply only from your own mailbox (human), not %s", box)
+	}
+	_, err := b.p.Store.Reply(mail.Human, id, mail.Message{Kind: kind, Body: body})
+	return err
+}
+
+func (b *tuiBackend) Assign(id, owner, reviewer string) error {
+	_, err := assignTask(b.p, mail.Human, id, owner, reviewer)
+	return err
+}
+
+func (b *tuiBackend) Block(id, note string) error {
+	_, err := b.p.Tasks.Block(mail.Human, id, note)
+	return err
+}
+
+func (b *tuiBackend) Unblock(id string) error {
+	_, err := b.p.Tasks.Unblock(mail.Human, id)
+	return err
+}
+
+// Diff is the task branch's change against the integration branch (D37).
+func (b *tuiBackend) Diff(id string) (string, error) {
+	t, err := b.p.Tasks.Get(id)
+	if err != nil {
+		return "", err
+	}
+	if t.Branch == "" {
+		return "", fmt.Errorf("%s has no branch (it gets one when its owner starts it)", id)
+	}
+	return workspace.Diff(b.p.Root, b.p.Config.Settings.IntegrationBranch, t.Branch)
 }
 
 func tuiCmd(d Deps) *cobra.Command {

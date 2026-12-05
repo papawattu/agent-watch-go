@@ -138,25 +138,29 @@ func taskAssignCmd(d Deps) *cobra.Command {
 			if len(args) != 2 {
 				return "", fmt.Errorf("usage: aw task assign <id> <agent>")
 			}
-			id, owner := args[0], args[1]
-			for _, who := range []string{owner, reviewer} {
-				if _, ok := p.Config.Agent(who); who != "" && !ok {
-					return "", fmt.Errorf("%q is not an agent in this project", who)
-				}
-			}
-			t, err := p.Tasks.Assign(me, id, owner, reviewer)
-			if err != nil {
-				return "", err
-			}
-			_, err = p.Store.Send(&mail.Message{From: me, To: []string{owner}, Kind: "task", Task: t.ID,
-				Subject: t.ID + ": " + t.Title, Body: t.Body})
-			if err != nil {
-				return "", fmt.Errorf("assigned %s to %s, but the mail to them failed: %w", t.ID, owner, err)
-			}
-			return fmt.Sprintf("assigned %s to %s (%s), and mailed them", t.ID, owner, t.State), nil
+			return assignTask(p, me, args[0], args[1], reviewer)
 		})
 	c.Flags().StringVar(&reviewer, "reviewer", "", "reviewer agent")
 	return c
+}
+
+// assignTask assigns a task and mails its new owner. aw task assign and the TUI's a share it (D37).
+func assignTask(p *project, me, id, owner, reviewer string) (string, error) {
+	for _, who := range []string{owner, reviewer} {
+		if _, ok := p.Config.Agent(who); who != "" && !ok {
+			return "", fmt.Errorf("%q is not an agent in this project", who)
+		}
+	}
+	t, err := p.Tasks.Assign(me, id, owner, reviewer)
+	if err != nil {
+		return "", err
+	}
+	_, err = p.Store.Send(&mail.Message{From: me, To: []string{owner}, Kind: "task", Task: t.ID,
+		Subject: t.ID + ": " + t.Title, Body: t.Body})
+	if err != nil {
+		return "", fmt.Errorf("assigned %s to %s, but the mail to them failed: %w", t.ID, owner, err)
+	}
+	return fmt.Sprintf("assigned %s to %s (%s), and mailed them", t.ID, owner, t.State), nil
 }
 
 func taskStartCmd(d Deps) *cobra.Command {

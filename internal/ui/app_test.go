@@ -96,6 +96,30 @@ func (f *fake) Open(box, id string) (string, error) {
 	return f.texts[k], nil
 }
 
+func (f *fake) Send(m Outgoing) error {
+	f.calls = append(f.calls, fmt.Sprintf("send to=%s subject=%s kind=%s task=%s body=%q",
+		strings.Join(m.To, ","), m.Subject, m.Kind, m.Task, m.Body))
+	return f.actErr
+}
+func (f *fake) Reply(box, id, kind, body string) error {
+	f.calls = append(f.calls, fmt.Sprintf("reply %s %s kind=%s body=%q", box, id, kind, body))
+	return f.actErr
+}
+func (f *fake) Assign(id, owner, reviewer string) error {
+	f.calls = append(f.calls, "assign "+id+" "+owner+" "+reviewer)
+	return f.actErr
+}
+func (f *fake) Block(id, note string) error {
+	f.calls = append(f.calls, fmt.Sprintf("block %s %q", id, note))
+	return f.actErr
+}
+func (f *fake) Unblock(id string) error { f.calls = append(f.calls, "unblock "+id); return f.actErr }
+func (f *fake) Diff(id string) (string, error) {
+	k := "diff " + id
+	f.calls = append(f.calls, k)
+	return f.texts[k], nil
+}
+
 func (f *fake) count(prefix string) int {
 	n := 0
 	for _, c := range f.calls {

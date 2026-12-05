@@ -177,6 +177,11 @@ func Changed(dir, base, own string) ([]string, error) {
 	return files, nil
 }
 
+// Diff is what branch changed since it left base (git diff base...branch).
+func Diff(dir, base, branch string) (string, error) {
+	return run(dir, "diff", "--no-color", base+"...refs/heads/"+branch, "--")
+}
+
 // Merge merges branch into the branch checked out in dir with --no-ff and message msg.
 // On a conflict it aborts the merge, leaving dir as it was, and returns the conflicting files.
 func Merge(dir, branch, msg string) (conflicts []string, err error) {

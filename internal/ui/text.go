@@ -1,23 +1,29 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // textView shows text: an agent's pane, a describe, a message or the help.
 type textView struct {
-	name   string // box title
-	crumbS string
-	keys   []hint
-	lines  []string
-	offset int
-	pane   string // agent name for a pane view
-	follow bool
-	bottom bool // show the end of the text (panes)
-	load   func(a *App, lines int) (string, error)
-	after  func(a *App) tea.Cmd // run after the text arrives (e.g. reload after reading mail)
+	name    string // box title
+	crumbS  string
+	keys    []hint
+	lines   []string
+	offset  int
+	pane    string // agent name for a pane view
+	follow  bool
+	bottom  bool     // show the end of the text (panes)
+	wrap    bool     // wrap long lines instead of clipping them (D39)
+	query   string   // the last search
+	disp    []string // the lines as last displayed (wrapped or not); search and scroll use these
+	box, id string   // the message shown, for R (D36)
+	load    func(a *App, lines int) (string, error)
+	after   func(a *App) tea.Cmd // run after the text arrives (e.g. reload after reading mail)
 }
 
 // textMsg carries text loaded for v.
@@ -27,7 +33,8 @@ type textMsg struct {
 	err  error
 }
 
-var textKeys = []hint{{"esc", "Back"}, {"j/k", "Scroll"}, {"g/G", "Top/Bottom"}}
+var textKeys = []hint{{"esc", "Back"}, {"j/k", "Scroll"}, {"g/G", "Top/Bottom"},
+	{"/", "Search"}, {"n", "Next match"}, {"N", "Prev match"}, {"w", "Wrap"}}
 
 func newPane(agent string) *textView {
 	return &textView{pane: agent, crumbS: agent, follow: true, bottom: true,
@@ -40,8 +47,14 @@ func newDescribe(kind, id string) *textView {
 		load: func(a *App, _ int) (string, error) { return a.b.Describe(kind, id) }}
 }
 
+func newDiff(id string) *textView {
+	return &textView{name: "Diff(" + id + ")", crumbS: "diff", keys: textKeys,
+		load: func(a *App, _ int) (string, error) { return a.b.Diff(id) }}
+}
+
 func newMessage(box, id string) *textView {
-	return &textView{name: "Message(" + box + "/" + id + ")", crumbS: "message", keys: textKeys,
+	return &textView{name: "Message(" + box + "/" + id + ")", crumbS: "message", box: box, id: id,
+		keys:  append([]hint{{"R", "Reply"}}, textKeys...),
 		load:  func(a *App, _ int) (string, error) { return a.b.Open(box, id) },
 		after: func(a *App) tea.Cmd { return a.load() }}
 }
@@ -119,18 +132,84 @@ func (v *textView) handle(a *App, k tea.KeyMsg) (tea.Cmd, bool) {
 	case "g":
 		v.offset = 0
 	case "G":
-		v.offset = len(v.lines)
+		v.offset = len(v.lines) + len(v.disp)
+	case "n", "N":
+		if v.query != "" {
+			dir := 1
+			if k.String() == "N" {
+				dir = -1
+			}
+			if i, ok := v.find(v.offset+dir, dir); ok {
+				v.offset = i
+			}
+		}
+	case "w":
+		v.wrap = !v.wrap
+	case "R":
+		if v.box == "" {
+			return nil, false
+		}
+		for _, m := range a.snap.Mail {
+			if m.Box == v.box && m.ID == v.id {
+				return a.reply(m), true
+			}
+		}
+		a.flashError("message " + v.box + "/" + v.id + " is gone")
 	default:
 		return nil, false
 	}
 	return nil, true
 }
 
+// search jumps to the first line at or below the top of the screen that contains q (D39).
+// A following pane is paused, or the next capture would scroll the match away.
+func (v *textView) search(a *App, q string) {
+	v.query = q
+	if v.pane != "" {
+		v.follow = false
+	}
+	if i, ok := v.find(v.offset, 1); ok {
+		v.offset = i
+		return
+	}
+	a.flashError(fmt.Sprintf("no match for %q", q))
+}
+
+// find looks for the query from line i in direction dir, wrapping around once.
+func (v *textView) find(i, dir int) (int, bool) {
+	ls := v.disp
+	if ls == nil {
+		ls = v.lines
+	}
+	n := len(ls)
+	q := strings.ToLower(v.query)
+	for k := 0; k < n; k++ {
+		j := ((i+dir*k)%n + n) % n
+		if strings.Contains(strings.ToLower(ansi.Strip(ls[j])), q) {
+			return j, true
+		}
+	}
+	return 0, false
+}
+
+// display is the text as shown at width w: wrapped, or one line per line.
+func (v *textView) display(w int) []string {
+	if !v.wrap {
+		return v.lines
+	}
+	var out []string
+	for _, l := range v.lines {
+		out = append(out, strings.Split(ansi.Hardwrap(l, w, true), "\n")...)
+	}
+	return out
+}
+
 func (v *textView) body(a *App, w, h int) []string {
 	if h <= 0 {
 		return nil
 	}
-	maxOff := len(v.lines) - h
+	v.disp = v.display(w)
+	maxOff := len(v.disp) - h
 	if maxOff < 0 {
 		maxOff = 0
 	}
@@ -144,8 +223,8 @@ func (v *textView) body(a *App, w, h int) []string {
 		v.offset = 0
 	}
 	var out []string
-	for i := v.offset; i < len(v.lines) && len(out) < h; i++ {
-		out = append(out, clip(v.lines[i], w))
+	for i := v.offset; i < len(v.disp) && len(out) < h; i++ {
+		out = append(out, clip(v.disp[i], w))
 	}
 	return out
 }

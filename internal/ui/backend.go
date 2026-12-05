@@ -52,4 +52,19 @@ type Backend interface {
 	Describe(kind, id string) (string, error)
 	// Open returns a message's text. It marks the message read only in the human's mailbox (D26).
 	Open(box, id string) (string, error)
+	// Send sends mail from the human (D35).
+	Send(m Outgoing) error
+	// Reply replies from the human's mailbox to message id in box (D36: box must be human).
+	Reply(box, id, kind, body string) error
+	// Assign, Block, Unblock and Diff act on a task as the human (D37).
+	Assign(id, owner, reviewer string) error
+	Block(id, note string) error
+	Unblock(id string) error
+	Diff(id string) (string, error)
+}
+
+// Outgoing is a new message from the human.
+type Outgoing struct {
+	To                        []string
+	Subject, Kind, Task, Body string
 }

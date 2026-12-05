@@ -9,6 +9,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+
+	"agent-watch/internal/task"
 )
 
 type row struct {
@@ -258,7 +260,14 @@ func init() {
 		bindings: []binding{
 			{hint{"enter", "Pane"}, func(a *App, _ *tableView, r row) tea.Cmd { return a.push(newPane(r.key)) }},
 			{hint{"s", "Attach"}, func(a *App, _ *tableView, r row) tea.Cmd { return a.attach(r.key) }},
-			{hint{"p", "Prompt"}, func(a *App, _ *tableView, r row) tea.Cmd { a.startPrompt(r.key); return nil }},
+			{hint{"p", "Prompt"}, func(a *App, _ *tableView, r row) tea.Cmd {
+				agent := r.key
+				a.startPrompt(prompt{label: "prompt " + agent + ">", run: func(text string) tea.Cmd {
+					return act("sent to "+agent, func() error { return a.b.Prompt(agent, text) })
+				}})
+				return nil
+			}},
+			{hint{"m", "Mail"}, func(a *App, _ *tableView, r row) tea.Cmd { a.openForm(composeForm(r.key, "")); return nil }},
 			{hint{"r", "Restart"}, func(a *App, _ *tableView, r row) tea.Cmd {
 				a.ask("Restart "+r.key+"?", func() error { return a.b.Restart(r.key) }, "restarted "+r.key)
 				return nil
@@ -296,6 +305,41 @@ func init() {
 				return a.push(newPane(t.Owner))
 			}},
 			{hint{"d", "Describe"}, describeTask},
+			{hint{"a", "Assign"}, func(a *App, _ *tableView, r row) tea.Cmd {
+				id := r.key
+				a.startPrompt(prompt{label: "assign " + id + " to>", run: func(text string) tea.Cmd {
+					f := strings.Fields(text)
+					if len(f) > 2 {
+						a.flashError("usage: <owner> [reviewer]")
+						return nil
+					}
+					owner, reviewer := f[0], ""
+					if len(f) == 2 {
+						reviewer = f[1]
+					}
+					return act("assigned "+id+" to "+owner, func() error { return a.b.Assign(id, owner, reviewer) })
+				}})
+				return nil
+			}},
+			{hint{"b", "Block/Unblock"}, func(a *App, _ *tableView, r row) tea.Cmd {
+				id := r.key
+				if t := a.taskByID(id); t != nil && t.State == task.Blocked {
+					return act("unblocked "+id, func() error { return a.b.Unblock(id) }) // reversible: no question (D37)
+				}
+				a.startPrompt(prompt{label: "block " + id + " because>", allowEmpty: true, run: func(text string) tea.Cmd {
+					return act("blocked "+id, func() error { return a.b.Block(id, strings.TrimSpace(text)) })
+				}})
+				return nil
+			}},
+			{hint{"D", "Diff"}, func(a *App, _ *tableView, r row) tea.Cmd { return a.push(newDiff(r.key)) }},
+			{hint{"m", "Mail"}, func(a *App, _ *tableView, r row) tea.Cmd {
+				owner := ""
+				if t := a.taskByID(r.key); t != nil {
+					owner = t.Owner
+				}
+				a.openForm(composeForm(owner, r.key))
+				return nil
+			}},
 		},
 	}
 	mailRes = &resource{
@@ -337,6 +381,8 @@ func init() {
 			{hint{"d", "Describe"}, func(a *App, _ *tableView, r row) tea.Cmd {
 				return a.push(newDescribe("mail", r.key))
 			}},
+			{hint{"R", "Reply"}, func(a *App, _ *tableView, r row) tea.Cmd { return a.reply(r.data.(MailRow)) }},
+			{hint{"m", "Mail"}, func(a *App, _ *tableView, r row) tea.Cmd { a.openForm(composeForm("", "")); return nil }},
 		},
 	}
 }

@@ -472,6 +472,28 @@ func TestE2ETUI(t *testing.T) {
 	})
 }
 
+// X11 (D35): compose in a real terminal. tab and ctrl+s must reach the program (rule 29: flow
+// control or the terminal could swallow ctrl+s, which no model test can see).
+func TestE2ETUICompose(t *testing.T) {
+	e2e(t)
+	p := newProject(t, "architect")
+	s := p.startTUI()
+	s.shows("Agents(all)[1]")
+	s.send("m")
+	s.shows("Subject:")
+	s.typeText("Hello from the TUI")
+	s.send("Tab", "Tab", "Tab")
+	s.typeText("first line")
+	s.send("Enter")
+	s.typeText("second line")
+	s.send("C-s")
+	s.shows("sent to architect")
+	out := p.mustAs("architect", "mail", "read", "latest")
+	if !strings.Contains(out, "Hello from the TUI") || !strings.Contains(out, "first line\nsecond line") {
+		t.Fatalf("architect's mail:\n%s", out)
+	}
+}
+
 // X10 (AC 6): a real pi agent reports idle, busy, then idle again through the generated extension.
 // Opt-in (AW_E2E_PI=1): it needs pi and a reachable model, and sends one short prompt to it.
 // Rule 29: this is the only test of the real pi event names; R9 covers the extension in node.

@@ -37,7 +37,16 @@ const (
 	filtering
 	prompting
 	confirming
+	searching
+	composing
 )
+
+// prompt is the one-line input behind p, a and b (D40).
+type prompt struct {
+	label      string
+	allowEmpty bool
+	run        func(text string) tea.Cmd
+}
 
 const flashFor = 5 * time.Second
 
@@ -52,7 +61,8 @@ type App struct {
 	mode  mode
 	input []rune
 
-	promptTo string
+	prompt   prompt
+	form     *form
 	question string
 	action   func() error
 	done     string
@@ -167,8 +177,13 @@ func (a *App) attach(agent string) tea.Cmd {
 	return tea.ExecProcess(c, func(err error) tea.Msg { return attachedMsg{err} })
 }
 
-func (a *App) startPrompt(agent string) {
-	a.mode, a.promptTo, a.input = prompting, agent, nil
+func (a *App) startPrompt(p prompt) {
+	a.mode, a.prompt, a.input = prompting, p, nil
+}
+
+// act runs a backend action off the UI goroutine and flashes done or the error (D24).
+func act(done string, f func() error) tea.Cmd {
+	return func() tea.Msg { return actionMsg{done: done, err: f()} }
 }
 
 func (a *App) ask(question string, action func() error, done string) {
@@ -198,6 +213,18 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.v.after != nil && m.err == nil {
 			return a, m.v.after(a)
 		}
+	case formMsg:
+		if a.form == nil {
+			return a, nil
+		}
+		if m.err != nil {
+			a.form.sending = false
+			a.flashError(m.err.Error())
+			return a, nil
+		}
+		a.mode, a.form = normal, nil
+		a.setFlash(m.done, false)
+		return a, a.load()
 	case actionMsg:
 		if m.err != nil {
 			a.flashError(m.err.Error())
@@ -221,8 +248,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (a *App) keyMsg(k tea.KeyMsg) tea.Cmd {
 	switch a.mode {
-	case command, filtering, prompting:
+	case command, filtering, prompting, searching:
 		return a.typing(k)
+	case composing:
+		return a.formKey(k)
 	case confirming:
 		switch k.String() {
 		case "y", "Y":
@@ -239,8 +268,11 @@ func (a *App) keyMsg(k tea.KeyMsg) tea.Cmd {
 		a.mode, a.input = command, nil
 		return nil
 	case "/":
-		if _, ok := a.top().(*tableView); ok {
+		switch a.top().(type) {
+		case *tableView:
 			a.mode, a.input = filtering, nil
+		case *textView:
+			a.mode, a.input = searching, nil
 		}
 		return nil
 	case "?":
@@ -280,6 +312,10 @@ func (a *App) typing(k tea.KeyMsg) tea.Cmd {
 		a.input = append(a.input, ' ')
 	case tea.KeyRunes:
 		a.input = append(a.input, k.Runes...)
+	case tea.KeyTab:
+		if a.mode == command {
+			a.complete()
+		}
 	case tea.KeyEnter:
 		text := string(a.input)
 		md := a.mode
@@ -290,11 +326,14 @@ func (a *App) typing(k tea.KeyMsg) tea.Cmd {
 		case filtering:
 			a.setFilter(a.top().(*tableView), text)
 		case prompting:
-			if strings.TrimSpace(text) == "" {
+			if strings.TrimSpace(text) == "" && !a.prompt.allowEmpty {
 				return nil
 			}
-			agent := a.promptTo
-			return func() tea.Msg { return actionMsg{done: "sent to " + agent, err: a.b.Prompt(agent, text)} }
+			return a.prompt.run(text)
+		case searching:
+			if v, ok := a.top().(*textView); ok && text != "" {
+				v.search(a, text)
+			}
 		}
 	}
 	return nil
@@ -308,6 +347,43 @@ func (a *App) setFilter(t *tableView, f string) bool {
 	t.filter = f
 	t.recompute(a)
 	return true
+}
+
+// commands are what : completes (D38); aliases still run but aren't offered.
+var commands = []string{"agents", "tasks", "mail", "inbox", "quit"}
+
+// complete is tab in : (D38): a command name, or a mailbox after "mail ".
+func (a *App) complete() {
+	line := string(a.input)
+	head, word, cands := "", line, commands
+	if cmd, arg, ok := strings.Cut(line, " "); ok {
+		if cmd != "mail" && cmd != "m" {
+			return
+		}
+		head, word, cands = cmd+" ", arg, []string{"human"}
+		for _, ag := range a.snap.Agents {
+			cands = append(cands, ag.Name)
+		}
+	}
+	var match []string
+	for _, c := range cands {
+		if strings.HasPrefix(c, word) {
+			match = append(match, c)
+		}
+	}
+	if len(match) == 0 {
+		return
+	}
+	prefix := match[0]
+	for _, m := range match[1:] {
+		for !strings.HasPrefix(m, prefix) {
+			prefix = prefix[:len(prefix)-1]
+		}
+	}
+	a.input = []rune(head + prefix)
+	if len(match) > 1 {
+		a.setFlash(strings.Join(match, "  "), false)
+	}
 }
 
 // run executes a : command (V5).
@@ -358,7 +434,7 @@ func (a *App) bodyHeight() int {
 	if a.showHeader() {
 		h -= headerLines
 	}
-	if a.mode == command || a.mode == filtering || a.mode == prompting {
+	if a.mode == command || a.mode == filtering || a.mode == prompting || a.mode == searching {
 		h--
 	}
 	if h < 0 {
@@ -380,8 +456,10 @@ func (a *App) View() string {
 		lines = append(lines, clip(" "+titleStyle.Render(":")+string(a.input)+"█", a.w))
 	case filtering:
 		lines = append(lines, clip(" "+titleStyle.Render("/")+string(a.input)+"█", a.w))
+	case searching:
+		lines = append(lines, clip(" "+titleStyle.Render("/")+string(a.input)+"█", a.w))
 	case prompting:
-		lines = append(lines, clip(" "+titleStyle.Render("prompt "+a.promptTo+">")+" "+string(a.input)+"█", a.w))
+		lines = append(lines, clip(" "+titleStyle.Render(a.prompt.label)+" "+string(a.input)+"█", a.w))
 	}
 	lines = append(lines, a.box()...)
 	lines = append(lines, a.footer())
@@ -485,6 +563,9 @@ func (a *App) box() []string {
 	if a.mode == confirming {
 		body = a.dialog(body, cw, inner)
 	}
+	if a.mode == composing && a.form != nil {
+		body = overlay(body, a.form.box(cw, inner), cw, inner)
+	}
 	side := frameStyle.Render("│")
 	for i := 0; i < inner; i++ {
 		l := ""
@@ -508,8 +589,17 @@ func (a *App) dialog(body []string, w, h int) []string {
 		"│" + fit(opts, dw-2) + "│",
 		"└" + strings.Repeat("─", max(dw-2, 0)) + "┘",
 	}
+	return overlay(body, box, w, h)
+}
+
+// overlay centres box over body in w×h cells.
+func overlay(body, box []string, w, h int) []string {
 	out := make([]string, h)
 	copy(out, body)
+	dw := 0
+	for _, l := range box {
+		dw = max(dw, ansi.StringWidth(l))
+	}
 	start := max((h-len(box))/2, 0)
 	pad := strings.Repeat(" ", max((w-dw)/2, 0))
 	for i, l := range box {

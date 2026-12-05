@@ -1018,3 +1018,204 @@ Scope is `docs/specs/persona-harness-preferences.md` (product-owner, decided by 
   - `aw who` re-resolves stopped agents on every call, which means a PATH lookup per entry.
 - **Coxswain team:** update `builder.md`/`qa.md` to `harnesses`, define `honcho` in `.aw/mcp.json` before giving every Claude persona `mcp: [honcho]` (D3), then `aw down` and `aw up`.
 - Carried over from cycle 9: TUI v2, `display-popup` attach, the qa fast-forward, CI after merge, `scripts/demo.sh`, `aw personas upgrade`, heuristic idle detection, the stuck-task alert, and a control socket.
+
+## Cycle 11: TUI v1 completion (compose, reply, task actions, completion, pane search)
+
+Scope is the cycle 9 backlog that cycle 10 moved here.
+**Not in scope:** TUI v2 (sort keys, number-key scopes, marking, skins, the `:threads`/`:log` views), and highlighting search matches.
+
+### Decisions made while planning (before any tests)
+- **D35 Compose is a form in the TUI, not `$EDITOR`.** A form can be driven and checked in the model like everything else (D20), and an editor would need a temp file plus `ExecProcess` round trip for a one-paragraph message.
+  - Fields: To, Subject, Kind, Task, and a multi-line Body.
+  - `tab`/`shift+tab` move between fields. `enter` moves on, except in Body, where it starts a new line.
+  - `ctrl+s` sends. `esc` discards.
+  - A send runs as a command (D24). On an error, the form **stays open with its contents** and the error flashes. Only a successful send closes it.
+  - Addressing, kinds and policy are the store's, exactly as for `aw mail send`: the UI checks nothing but an empty To.
+- **D36 Reply (`R`) only from the human's own mailbox.** The store sends a reply *from the mailbox that holds the message*, so replying in an agent's mailbox would send as that agent. Elsewhere `R` flashes `reply only from your own mailbox (human)` and calls nothing. The CLI backend refuses it too (defence in depth). The reply form shows To and Subject fixed, and edits Kind and Body.
+- **D37 Task actions go through the same code as the CLI, as `human`:**
+  - `a` assign: a one-line prompt `assign T-1 to>` taking `owner [reviewer]`. It shares one function with `aw task assign`, so the owner is mailed.
+  - `b`: on a blocked task it unblocks at once (the action reverses itself, so it needs no confirmation). Otherwise it prompts `block T-1 because>`; enter blocks, even with an empty reason, and `esc` cancels.
+  - `D` opens the branch diff (`git diff <integration>...<branch>`, branch passed as `refs/heads/…`) in a text view. A task with no branch shows the error in the view.
+  - `m` composes: on agents, To is the agent; on tasks, To is the owner and Task is the ID; on mail, the form is blank.
+- **D38 Tab completion in `:`.**
+  - Command names complete from `agents`, `tasks`, `mail`, `inbox` and `quit`. After `mail `, mailbox names complete (human plus the agents).
+  - One match completes it. Several complete to their longest common prefix and flash the candidates. None does nothing.
+- **D39 Search and wrap in text views.**
+  - `/` searches the text view (a literal, case-insensitive match on the text with ANSI codes stripped). It jumps to the first matching line from the top of the screen down; `n`/`N` go to the next and previous with wrap-around.
+  - Searching pauses a following pane, or the next capture would scroll it away.
+  - No match flashes `no match for "x"` and doesn't move.
+  - `w` toggles wrapping long lines. Search and scrolling work on the lines as displayed.
+- **D40 One generic one-line prompt.** The agent prompt (`p`), assign and block share one prompt with a label, a run function and an "empty allowed" flag. This replaces the cycle 9 `promptTo` field.
+
+### Plan
+- **F1 Compose (D35):**
+  - On the agents view, `m` opens the form with `To: builder-1`. Typing a subject, `tab` to Body, and two lines with `enter` between them, then `ctrl+s`, makes one `Send` with exactly those fields. The form closes and `sent to builder-1` flashes.
+  - On the tasks view, `m` prefills `To` with the owner and `Task` with the ID.
+- **F2 Compose cancel and errors (rule 25):**
+  - `esc` after typing calls nothing.
+  - An empty To flashes `to: needs a recipient` and calls nothing.
+  - A backend error flashes and the form stays open with what was typed. A second `ctrl+s` sends again.
+  - `tab`/`shift+tab` wrap around the fields.
+- **F3 Reply (D36):**
+  - `R` on a human mail row opens a form showing `To: reviewer` and `Re: Question about T-1`. `ctrl+s` calls `Reply("human", "m2", kind, body)`.
+  - `R` on a mail row in another mailbox flashes the D36 phrase and calls nothing.
+  - `R` in an open human message works too.
+- **F4 Assign (D37):**
+  - `a` on T-1 then `builder-2 reviewer` and enter calls `Assign("T-1", "builder-2", "reviewer")` and flashes.
+  - `esc` or empty calls nothing.
+  - A backend error flashes red.
+- **F5 Block (D37):**
+  - `b` on an in-progress task then `waiting on API` and enter calls `Block("T-1", "waiting on API")`. An empty reason still blocks; `esc` calls nothing.
+  - `b` on a blocked task calls `Unblock` with no prompt.
+- **F6 Diff (D37):** `D` pushes `Diff(T-1)` with the text from `Diff`. The crumb is `diff`, and the view scrolls like describe.
+- **F7 Completion (D38):**
+  - `:ma` + tab gives `mail`.
+  - `:mail rev` + tab gives `mail reviewer`.
+  - `:mail b` + tab gives `mail builder-`, and both builders flash.
+  - `:zz` + tab changes nothing.
+  - Tab in filter mode inserts nothing.
+- **F8 Search (D39):**
+  - In describe, `/` + `needle` + enter moves the view so the matching line is the top line.
+  - `n` goes to the next match, wrapping to the first. `N` goes back.
+  - No match flashes `no match for "zzz"` and keeps the offset.
+  - In a following pane, a search pauses it, and the title shows `paused`.
+  - The match ignores ANSI codes and case.
+- **F9 Wrap (D39):** `w` wraps a 150-cell line in an 80-wide view onto several body lines, with no line wider than the view. `w` again clips it back. `G` reaches the last wrapped line.
+- **F10 Prompt refactor (D40):** the cycle 9 `TestPrompt` passes unchanged, and the prompt label still reads `prompt builder-1>`.
+- **F11 Help** lists the new keys per view (`m`, `R`, `a`, `b`, `D`, `/`, `n`, `w`).
+- **C7 CLI backend, with the real store and board:**
+  - `Send` as human delivers to builder-1 with the subject, kind and task. An unknown recipient is an error naming it.
+  - `Reply` from human threads to the original sender. `Reply` in another mailbox is refused naming `human`, with nothing sent (rule 25).
+- **C8 CLI backend:**
+  - `Assign` sets the owner and mails them, the same as `aw task assign` (it's one shared function).
+  - `Block` with a note, then `Unblock`, returns the task to where it was.
+  - With git (`gitProject`), `Diff` of a task branch shows the builder's file. A task with no branch is an error naming the task.
+- **X11 (E2E in real tmux, rule 10):** in `aw tui`, `m` on an agent, type a subject, `tab`, type a body, `ctrl+s`. Then `aw mail inbox` as that agent shows the subject. This checks that `tab` and `ctrl+s` really reach the program through a terminal; flow control could otherwise swallow `ctrl+s`.
+- **Fixture notes (rules 23 and 28):**
+  - The fixture's human mail is `m2` from reviewer; `m1` is in reviewer's mailbox.
+  - T-1 is in-progress with owner builder-1; T-2 is in-review.
+  - The CLI `Assign` mails the owner (one unread more).
+  - `Block` records `BlockedFrom`.
+  - The diff test needs `toReview` (from workflow_test), which commits `feature.go` on the task branch.
+  - The harness sends a space as a rune, which `typing` accepts.
+- **Existing tests touched (rules 27 and 31):**
+  - `TestFrameGolden`: agents gains an `m` hint, so the golden changes. It gets reviewed.
+  - `TestPrompt` (D40).
+  - `TestFilter`: `/` on a text view did nothing before and now searches. Checked: no existing test presses `/` on a text view.
+  - `TestHelp` lists keys.
+- **Environment-dependent branches (rule 29):** only `ctrl+s`/`tab` through a real terminal (X11).
+- **Mutation targets, each with the test that kills it (rule 33):**
+
+  | mutant | killed by |
+  |---|---|
+  | error closes the form | F2 |
+  | `esc` sends | F2 |
+  | empty To sent | F2 |
+  | `enter` in Body moves the field | F1 |
+  | reply allowed in another mailbox (UI) | F3 |
+  | reply allowed in another mailbox (backend) | C7 |
+  | `b` on blocked prompts instead of unblocking | F5 |
+  | block with an empty reason refused | F5 |
+  | assign with an empty line calls the backend | F4 |
+  | completion with several matches picks the first | F7 |
+  | search doesn't pause the pane | F8 |
+  | `n` doesn't wrap | F8 |
+  | no-match moves the view | F8 |
+  | wrap produces over-wide lines | F9 |
+  | Diff without `refs/heads/` | C8 (a branch named like an option) |
+
+### Red
+- **Stubs first:** seven new `Backend` methods (`Send`, `Reply`, `Assign`, `Block`, `Unblock`, `Diff`) and `ui.Outgoing`, with zero-valued CLI backend methods and recording fake methods.
+- **13 tests failed:**
+  - 10 UI tests (F1–F9, F11);
+  - 3 CLI backend tests (C7, C8, and the C8 diff with git);
+  - X11, whose TUI never showed the form.
+- No panics. The CLI tests got their own `onlyMsg` helper, which asserts before indexing (rule 30).
+- **Plan change before green:** C8's "branch named like an option" case was dropped. The diff argument is `<base>...<branch>`, so it starts with the base and can't be read as an option whatever the branch is called. `refs/heads/` stays, so a tag or SHA can't stand in for a branch.
+- **Added during red:** F4 also checks `a b c` (more than owner and reviewer), which flashes `usage: <owner> [reviewer]` and calls nothing.
+
+### Green
+- **`form.go`:** one form type with fixed and multi-line fields, the compose and reply builders, and the D36 `reply` check. A send runs as a command, and only a successful `formMsg` closes the form.
+- **`app.go`:**
+  - two new modes, `searching` and `composing`;
+  - the D40 `prompt` (label, empty allowed, run) replaces `promptTo`;
+  - `act` wraps an action as a command;
+  - tab completion (D38);
+  - `overlay` is shared by the confirm dialog and the form.
+- **`table.go`:** `m` on agents, tasks and mail; `a`, `b` and `D` on tasks; `R` on mail. `p` moved onto the generic prompt, and `TestPrompt` passed unchanged (F10).
+- **`text.go`:** search, `n`/`N` with wrap-around, `w` wrapping (`ansi.Hardwrap`). Scrolling and search work on the lines as displayed. Also the diff view, and `R` in an open message.
+- **CLI:**
+  - `assignTask` was extracted from `aw task assign` and is shared with the TUI.
+  - `Send`/`Reply` go to the store as `human`, and `Reply` refuses other mailboxes.
+  - `Block`/`Unblock` go to the board. `Diff` uses a new `workspace.Diff`.
+- **Failures while getting to green:**
+  1. **Reply focus.** The form focused the first empty field (Kind), but replying means typing a body. Forms now have a `start` field, and reply starts on Body.
+  2. **`TestWrap` counted every `x` on the screen**, and the new `Next match` hint has one. That's rule 32 again: an exact count over output whose other parts I hadn't read. It now counts `#`, which only the message uses.
+  3. **The golden test failed as expected** (`<m> Mail` in the agents hints). I reviewed the new golden before accepting it.
+- **X11 passed first time.** `tab` and `ctrl+s` reach the program through a real tmux pane, because bubbletea's raw mode turns off flow control.
+- **Rule 24 diff reread:**
+  - Kept, with assertions added: completion after the `:m` alias; `R` in an open message whose mail is gone flashes `message human/m2 is gone`.
+  - Kept, with no assertion possible: keys are ignored while a send runs, so a second `ctrl+s` can't double-send. The test harness runs commands synchronously, so that state is never visible to a model test; this is listed as untested. There's also an unreachable `nil`-form guard on `formMsg`.
+  - A display choice: a long body in the form shows its last lines, where the typing is.
+
+### Refactor and mutation check
+- **`overlay`:** the confirm dialog's centring moved into `overlay`, which the form uses too.
+- **Mutation (rule 16):** every planned target had a named test (rule 33). 16 mutants; three first runs were invalid:
+  - M1: unreachable code, which `go vet` rejects;
+  - M7 and M8: their patterns no longer matched after gofmt reindented the bindings;
+  - M7 again: replacing `task.Blocked` left the import unused.
+  
+  All three were rewritten as changed comparisons or values.
+
+| # | mutant | killed by |
+|---|---|---|
+| M1 | a send error closes the form | F2 |
+| M2 | `esc` sends | F2 |
+| M3 | empty To sent | F2 |
+| M4 | `enter` in Body moves the field | F1, X11 |
+| M5 | reply in another mailbox (UI) | F3 |
+| M6 | reply in another mailbox (backend) | C7 |
+| M7 | `b` on a blocked task prompts | F5 |
+| M8 | block with an empty reason refused | F5 |
+| M9 | an empty prompt runs | F4 |
+| M10 | completion picks the first of several | F7 |
+| M11 | search doesn't pause the pane | F8 |
+| M12 | `n` doesn't wrap | F8 |
+| M13 | no match moves the view | F8 |
+| M14 | wrap wider than the view | F9 |
+| M15 | assign doesn't mail the owner | C8 (and four older tests) |
+| M16 | diff ignores the branch | C8 |
+
+- **Totals:** 203 top-level tests pass (`-race`), and X10 is still opt-in.
+- The E2E tests were stable over 3 runs, and no tmux servers leaked.
+
+### Retro
+**Went well**
+- **Rule 33 worked.** Every mutation target named its test in the plan, and every planned mutant was killed by the test the plan named. There was no repeat of cycle 10's M3.
+- **Rules 31 and 27 found nothing to fix, because planning looked:** `/` on a text view was checked before it was taken over, and the `TestPrompt` refactor was listed.
+- **One shared function per action:** `assignTask`, like `attachArgv` in cycle 9, keeps the TUI and the CLI from drifting. Mutant M15 was caught by the CLI's old tests as well as the new one.
+
+**Went badly**
+- **Rule 32 slipped once (`TestWrap`).** I counted a character across the whole screen without checking what else the screen shows. The rule covers helpers' output, and the header is output too.
+- **A planned case was wrong (C8's hostile branch).** I wrote it from a general worry about option injection without working out how the argument is actually built. Red caught it before any code was written for it.
+- **Mutants that don't compile, again.** Rule 33's "change a comparison" still leaves imports and unreachable code to trip `go vet`.
+
+### Changes for the next cycles
+34. **Assertions that count or search the whole screen use a marker no other part of the screen can contain** (headers, hints and titles included), or they look only at the body.
+35. **A security case in the plan says how the hostile value would reach the dangerous spot.** If it can't, the case is dropped with that reason, as the C8 case was here.
+36. **Before running a mutant, check that it keeps every import and leaves no unreachable code.** `scripts/mutate.sh` reports those as INVALID, which wastes a run.
+
+### Known limitations (backlog)
+- **TUI v2 (PLAN 3b):**
+  - sort keys, number-key scopes, marking, skins and `[ui]` config;
+  - the `:threads`/`:log`/`:groups`/`:nudges`/`:personas`/`:team` views;
+  - flashing changed rows;
+  - RESTARTS/AGE columns;
+  - writes violations in the header.
+- **Cycle 11 follow-ups:**
+  - highlight search matches;
+  - cursor movement inside form fields (today it only appends and deletes at the end);
+  - a send-in-progress test, which needs an async harness;
+  - `Cc` and `Priority` in the form;
+  - `:mail` completion for the `@persona`/`@team` addresses.
+- Carried over: `display-popup` attach, the cycle 10 harness items, the qa fast-forward, CI after merge, `scripts/demo.sh`, `aw personas upgrade`, heuristic idle detection, the stuck-task alert, and a control socket.

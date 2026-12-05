@@ -7,8 +7,10 @@ make build            # bin/aw (needs Go 1.24+; the Makefile uses /usr/local/go/
 cd your-project
 aw init               # .aw/aw.toml + .aw/personas/*.md
 aw up                 # start the team + watcher (builder/reviewer/qa need a git repo with a commit)
-aw tui                # k9s-style UI: :agents :tasks :mail :inbox, / filter, enter pane,
-                      #   s attach, p prompt, r restart, ctrl-d kill, d describe, ? help, :q quit
+aw tui                # k9s-style UI: :agents :tasks :mail :inbox (tab completes), / filter, enter pane,
+                      #   s attach, p prompt, r restart, ctrl-d kill, d describe, ? help, :q quit,
+                      #   m compose (ctrl-s send), R reply, tasks: a assign, b block/unblock, D diff,
+                      #   text views: / search, n/N next/prev, w wrap
 aw who                # agents, state, hook status, runtime/model/MCP/tools, unread mail
 aw attach builder-1   # watch or steer an agent (C-b d to detach)
 aw peek builder-1     # print the last lines of its screen
