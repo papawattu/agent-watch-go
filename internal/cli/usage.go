@@ -3,10 +3,12 @@ package cli
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
+	"agent-watch/internal/task"
 	"agent-watch/internal/usage"
 )
 
@@ -35,6 +37,61 @@ func (p *project) usageSources(claudeHome string) ([]usage.Source, error) {
 	return out, nil
 }
 
+func (p *project) wakeLog() string { return filepath.Join(p.Home, "state", "typed.jsonl") }
+
+// logPrompt records a line the human typed into an agent (D75). The line was sent, so a log
+// failure only warns.
+func (p *project) logPrompt(d Deps, agent string) {
+	if err := usage.LogWake(p.wakeLog(), usage.Wake{At: d.Now(), Agent: agent, Kind: "prompt"}); err != nil && d.Stderr != nil {
+		fmt.Fprintf(d.Stderr, "aw: sent, but the wake log failed: %v\n", err)
+	}
+}
+
+// taskWindows are when each task's owner held it: from the event that took it out of new to
+// its terminal event, or open (D76).
+func taskWindows(tasks []*task.Task) []usage.Window {
+	var out []usage.Window
+	for _, t := range tasks {
+		if t.Owner == "" {
+			continue
+		}
+		w := usage.Window{Task: t.ID, Agent: t.Owner, From: t.Created}
+		for _, e := range t.History {
+			if e.From == task.New && e.To != "" && e.To != task.New {
+				w.From = e.At
+				break
+			}
+		}
+		if !t.Open() && len(t.History) > 0 {
+			w.To = t.History[len(t.History)-1].At
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+// turns reads the team's transcripts with r and attributes each turn to a wake and a task.
+func (p *project) turns(claudeHome string, r *usage.Reader) ([]usage.Turn, error) {
+	srcs, err := p.usageSources(claudeHome)
+	if err != nil {
+		return nil, err
+	}
+	turns, err := r.Read(srcs)
+	if err != nil {
+		return nil, err
+	}
+	wakes, err := usage.ReadWakes(p.wakeLog())
+	if err != nil {
+		return nil, err
+	}
+	tasks, err := p.Tasks.List()
+	if err != nil {
+		return nil, err
+	}
+	usage.Attribute(turns, wakes, taskWindows(tasks))
+	return turns, nil
+}
+
 // usageRow is a usage.Row with its total, for --json.
 type usageRow struct {
 	usage.Row
@@ -47,9 +104,10 @@ func usageCmd(d Deps) *cobra.Command {
 	c := &cobra.Command{
 		Use: "usage", Short: "Tokens, cost and tool calls per agent or model, from the harness transcripts", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			group := map[string]func(usage.Turn) string{"agent": usage.ByAgent, "model": usage.ByModel}[by]
+			group := map[string]func(usage.Turn) string{"agent": usage.ByAgent, "model": usage.ByModel,
+				"wake": usage.ByWake, "task": usage.ByTask}[by]
 			if group == nil {
-				return fmt.Errorf("--by must be agent or model, not %q", by)
+				return fmt.Errorf("--by must be agent, model, wake or task, not %q", by)
 			}
 			from, err := usage.Since(since, d.Now())
 			if err != nil {
@@ -59,12 +117,8 @@ func usageCmd(d Deps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			srcs, err := p.usageSources(d.claudeHome())
-			if err != nil {
-				return err
-			}
 			r := &usage.Reader{Prices: p.Config.Prices}
-			turns, err := r.Read(srcs)
+			turns, err := p.turns(d.claudeHome(), r)
 			if err != nil {
 				return err
 			}
@@ -79,14 +133,11 @@ func usageCmd(d Deps) *cobra.Command {
 				}
 				return writeJSON(w, rows)
 			}
-			head := "AGENT"
-			if by == "model" {
-				head = "MODEL"
-			}
+			head := strings.ToUpper(by)
 			tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 			fmt.Fprintf(tw, "%s\tTURNS\tIN\tOUT\tCACHE\tTOKENS\tCOST\tTOOLS\tERRS\n", head)
 			for _, x := range rows {
-				fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%d\t%d\n", x.Key, x.Turns, usage.Human(x.In), usage.Human(x.Out),
+				fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%d\t%d\n", dash(x.Key), x.Turns, usage.Human(x.In), usage.Human(x.Out),
 					usage.Human(x.CacheWrite+x.CacheRead), usage.Human(x.Tokens), usage.Money(x.Cost, x.CostKnown), x.Tools, x.ToolErrors)
 			}
 			if r.Skipped > 0 {
@@ -96,7 +147,7 @@ func usageCmd(d Deps) *cobra.Command {
 		},
 	}
 	c.Flags().StringVar(&since, "since", "all", "hour, today, 7d, all, or a duration such as 24h")
-	c.Flags().StringVar(&by, "by", "agent", "agent or model")
+	c.Flags().StringVar(&by, "by", "agent", "agent, model, wake (what woke the agent) or task")
 	c.Flags().BoolVar(&asJSON, "json", false, "JSON output")
 	return c
 }

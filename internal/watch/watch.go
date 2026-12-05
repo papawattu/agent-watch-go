@@ -20,6 +20,7 @@ import (
 	"agent-watch/internal/mail"
 	"agent-watch/internal/task"
 	"agent-watch/internal/tmux"
+	"agent-watch/internal/usage"
 )
 
 // Tmux is what the watcher needs from tmux.
@@ -53,6 +54,13 @@ type Watcher struct {
 	StallCheck   time.Duration
 	WaitingAlert time.Duration
 	TaskStale    time.Duration
+
+	// Token observability (cycle 17).
+	WakeLog     string                       // state/typed.jsonl: every line typed is logged (D75); "" = none
+	Usage       func() ([]usage.Turn, error) // nil = no budget or burn alerts (D77)
+	DailyBudget float64                      // USD per local day, 0 = off
+	BurnAlert   int                          // tokens per minute per agent, 0 = off
+	BurnFor     time.Duration                // how long above BurnAlert before mailing; 0 = 5m
 }
 
 // Alert is a stuck agent the watcher has told the human about (D53).
@@ -94,6 +102,9 @@ type Report struct {
 	Escalated  []string            // agent/T-n escalated after its reminders
 	Alerted    map[string]string   // agent -> stalled | waiting, mailed this pass
 	Stale      []string            // tasks reported stale this pass
+	Budget     string              // the day's budget mail, when sent this pass (D77)
+	Burning    []string            // agents reported burning this pass
+	WakeLogErr string              // writing the wake log failed (D75); typing went ahead
 }
 
 type agentState struct {
@@ -112,7 +123,9 @@ type agentState struct {
 	PaneChecked time.Time           `json:"pane_checked,omitempty"` // when it was last captured
 	Alert       string              `json:"alert,omitempty"`        // stalled | waiting, mailed for this episode
 	AlertSince  time.Time           `json:"alert_since,omitempty"`
-	Work        map[string]*workRec `json:"work,omitempty"` // "T-n@state" -> work nudges sent (D52)
+	Work        map[string]*workRec `json:"work,omitempty"`       // "T-n@state" -> work nudges sent (D52)
+	BurnSince   time.Time           `json:"burn_since,omitempty"` // above burn_alert since (D77)
+	BurnMailed  bool                `json:"burn_mailed,omitempty"`
 }
 
 type workRec struct {
@@ -123,7 +136,8 @@ type workRec struct {
 
 type state struct {
 	Agents map[string]*agentState `json:"agents"`
-	Stale  map[string]string      `json:"stale,omitempty"` // task -> "state@updated" already reported (D54)
+	Stale  map[string]string      `json:"stale,omitempty"`      // task -> "state@updated" already reported (D54)
+	Budget string                 `json:"budget_day,omitempty"` // the local day whose budget mail was sent (D77)
 }
 
 func or(d, def time.Duration) time.Duration {
@@ -208,7 +222,133 @@ func (w *Watcher) Tick() (Report, error) {
 			return r, err
 		}
 	}
+	if err := w.spend(st, now, &r); err != nil {
+		return r, err
+	}
 	return r, w.save(st)
+}
+
+// logWake records a line the watcher typed (D75). A failure doesn't undo or fail the send.
+func (w *Watcher) logWake(r *Report, name, kind, detail, task string) {
+	if w.WakeLog == "" {
+		return
+	}
+	err := usage.LogWake(w.WakeLog, usage.Wake{At: w.Now(), Agent: name, Kind: kind, Detail: detail, Task: task})
+	if err != nil && r.WakeLogErr == "" {
+		r.WakeLogErr = err.Error()
+	}
+}
+
+// spend mails the human when today's cost passes the budget (once a day) and when an agent
+// burns tokens faster than BurnAlert for BurnFor (once per episode) (D77).
+func (w *Watcher) spend(st *state, now time.Time, r *Report) error {
+	if w.Usage == nil || (w.DailyBudget <= 0 && w.BurnAlert <= 0) {
+		return nil
+	}
+	turns, err := w.Usage()
+	if err != nil {
+		return fmt.Errorf("usage: %w", err)
+	}
+	if w.DailyBudget > 0 {
+		local := now.Local()
+		day := local.Format("2006-01-02")
+		midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.Local)
+		var cost float64
+		unknown := 0
+		per := map[string]float64{}
+		for _, t := range turns {
+			if t.Time.Before(midnight) {
+				continue
+			}
+			if !t.CostKnown {
+				unknown++
+				continue
+			}
+			cost += t.Cost
+			per[t.Agent] += t.Cost
+		}
+		if cost > w.DailyBudget && st.Budget != day {
+			var lines []string
+			for _, a := range sortedKeysF(per) {
+				lines = append(lines, fmt.Sprintf("- %s: $%.2f", a, per[a]))
+			}
+			body := fmt.Sprintf("Today's cost is $%.2f, over the daily budget of $%.2f (daily_budget in aw.toml).\n\n%s\n",
+				cost, w.DailyBudget, strings.Join(lines, "\n"))
+			if unknown > 0 {
+				body += fmt.Sprintf("\n%d turn(s) with no price aren't counted (add [prices] for their models).\n", unknown)
+			}
+			body += "\nNothing has been paused. `aw usage --since today` has the breakdown.\n"
+			subject := fmt.Sprintf("Daily budget passed: $%.2f of $%.2f", cost, w.DailyBudget)
+			if _, err := w.Store.Send(&mail.Message{From: mail.Watcher, To: []string{mail.Human}, Kind: "status",
+				Subject: subject, Body: body}); err != nil {
+				return err
+			}
+			st.Budget, r.Budget = day, subject
+		}
+	}
+	if w.BurnAlert > 0 {
+		byAgent := map[string][]usage.Turn{}
+		for _, t := range turns {
+			byAgent[t.Agent] = append(byAgent[t.Agent], t)
+		}
+		for _, a := range w.Manager.Config.Agents {
+			as := st.agent(a.Name)
+			rate := usage.Rate(byAgent[a.Name], now)
+			if rate <= float64(w.BurnAlert) {
+				as.BurnSince, as.BurnMailed = time.Time{}, false
+				continue
+			}
+			if as.BurnSince.IsZero() {
+				as.BurnSince = now
+			}
+			if as.BurnMailed || now.Sub(as.BurnSince) < or(w.BurnFor, 5*time.Minute) {
+				continue
+			}
+			subject := fmt.Sprintf("%s is burning %s tokens/min (over %d for %s)", a.Name,
+				usage.Human(int64(rate)), w.BurnAlert, ago(now.Sub(as.BurnSince)))
+			body := fmt.Sprintf("%s has used tokens faster than burn_alert (%d/min) since %s. It may be looping.\n\n"+
+				"Look at it with `aw peek %s` or `aw usage --since 1h`. Nothing has been paused.\n",
+				a.Name, w.BurnAlert, as.BurnSince.Local().Format("15:04"), a.Name)
+			if _, err := w.Store.Send(&mail.Message{From: mail.Watcher, To: []string{mail.Human}, Kind: "status",
+				Subject: subject, Body: body}); err != nil {
+				return err
+			}
+			as.BurnMailed = true
+			r.Burning = append(r.Burning, a.Name)
+		}
+	}
+	return nil
+}
+
+// agent is the state of one agent, made on first use.
+func (st *state) agent(name string) *agentState {
+	if st.Agents == nil {
+		st.Agents = map[string]*agentState{}
+	}
+	as := st.Agents[name]
+	if as == nil {
+		as = &agentState{}
+		st.Agents[name] = as
+	}
+	return as
+}
+
+func sortedSet(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sortedKeysF(m map[string]float64) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // checkWrites mails each new writes violation once; files that are no longer changed are
@@ -339,6 +479,11 @@ func (w *Watcher) keep(name string, as *agentState, tasks []*task.Task, now time
 			if err := w.Tmux.SendText(tmux.SessionName(name), oneLine(line, maxLine)); err != nil {
 				return err
 			}
+			wk := "kickoff"
+			if kind == "restart" {
+				wk = "restart"
+			}
+			w.logWake(r, name, wk, "", "")
 			as.Kicked = sess.ID
 			r.Kicked[name] = kind
 			return nil
@@ -471,6 +616,7 @@ func (w *Watcher) work(name string, as *agentState, tasks []*task.Task, now time
 	if err := w.Tmux.SendText(tmux.SessionName(name), oneLine(line, maxLine)); err != nil {
 		return err
 	}
+	w.logWake(r, name, "work", first.State, first.ID)
 	for _, k := range due {
 		rec := as.Work[k]
 		if rec == nil {
@@ -645,6 +791,24 @@ func (w *Watcher) nudge(name string, as *agentState, r *Report) (bool, error) {
 	if err := w.Tmux.SendText(tmux.SessionName(name), NudgeLine(pending)); err != nil {
 		return false, err
 	}
+	kinds, tasks := map[string]bool{}, map[string]bool{}
+	for _, m := range pending {
+		k := m.Kind
+		if k == "" {
+			k = "-"
+		}
+		kinds[k] = true
+		if m.Task != "" {
+			tasks[m.Task] = true
+		}
+	}
+	onlyTask := ""
+	if len(tasks) == 1 {
+		for t := range tasks {
+			onlyTask = t
+		}
+	}
+	w.logWake(r, name, "mail", strings.Join(sortedSet(kinds), ","), onlyTask)
 	for _, m := range pending {
 		as.Nudged = append(as.Nudged, m.ID)
 	}

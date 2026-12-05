@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"agent-watch/internal/runtime"
+	"agent-watch/internal/usage"
 	"agent-watch/internal/watch"
 )
 
@@ -32,7 +33,23 @@ func (p *project) watcher(d Deps) *watch.Watcher {
 		StallCheck:   s.StallCheck.D,
 		WaitingAlert: s.WaitingAlert.D,
 		TaskStale:    s.TaskStale.D,
+		WakeLog:      p.wakeLog(),
+		Usage:        p.usageFeed(d),
+		DailyBudget:  s.DailyBudget,
+		BurnAlert:    s.BurnAlert,
+		BurnFor:      s.BurnFor.D,
 	}
+}
+
+// usageFeed reads the team's turns for the watcher's budget and burn checks, incrementally
+// across ticks. It's nil when neither check is on, so the watcher reads no transcripts.
+func (p *project) usageFeed(d Deps) func() ([]usage.Turn, error) {
+	s := p.Config.Settings
+	if s.DailyBudget <= 0 && s.BurnAlert <= 0 {
+		return nil
+	}
+	r := &usage.Reader{Prices: p.Config.Prices}
+	return func() ([]usage.Turn, error) { return p.turns(d.claudeHome(), r) }
 }
 
 func (p *project) watcherState() string { return filepath.Join(p.Home, "state", "watcher.json") }
@@ -83,6 +100,15 @@ func printReport(w io.Writer, r watch.Report) {
 	}
 	for _, t := range r.Stale {
 		fmt.Fprintf(w, "stale task %s reported\n", t)
+	}
+	if r.Budget != "" {
+		fmt.Fprintf(w, "BUDGET %s (human notified)\n", r.Budget)
+	}
+	for _, a := range r.Burning {
+		fmt.Fprintf(w, "BURNING %s (human notified)\n", a)
+	}
+	if r.WakeLogErr != "" {
+		fmt.Fprintf(w, "wake log: %s\n", r.WakeLogErr)
 	}
 }
 

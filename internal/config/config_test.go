@@ -239,3 +239,16 @@ func TestPrices(t *testing.T) {
 		t.Errorf("no prices by default: %+v", c.Prices)
 	}
 }
+
+// B3 (D77): budget settings.
+func TestBudgetSettings(t *testing.T) {
+	c := parse(t, "[settings]\ndaily_budget = 20.5\nburn_alert = 50000\nburn_for = \"10m\"\n")
+	if s := c.Settings; s.DailyBudget != 20.5 || s.BurnAlert != 50000 || s.BurnFor.D != 10*time.Minute {
+		t.Fatalf("settings: %+v", s)
+	}
+	for _, bad := range []string{"[settings]\ndaily_budget = -1\n", "[settings]\nburn_alert = -5\n"} {
+		if _, err := Parse([]byte(bad), personas(t)); err == nil {
+			t.Errorf("want an error for %q", bad)
+		}
+	}
+}

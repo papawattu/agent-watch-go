@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"agent-watch/internal/usage"
 )
 
 // usageEnv is a project where the orchestrator ran on claude-code and qa on pi, with their
@@ -99,5 +101,57 @@ func TestTUIBackendTurns(t *testing.T) {
 	read := b.usage.BytesRead
 	if s, _ = b.Load(); len(s.Turns) != 4 || b.usage.BytesRead != read {
 		t.Fatalf("second load: %d turns, %d more bytes", len(s.Turns), b.usage.BytesRead-read)
+	}
+}
+
+// C1 (cycle 17): wake reasons and tasks from the typed log and the task board.
+func TestUsageByWakeAndTask(t *testing.T) {
+	e := usageEnv(t)
+	typed := filepath.Join(e.root, ".aw", "state", "typed.jsonl")
+	os.WriteFile(typed, []byte(`{"at":"2026-12-05T08:59:30Z","agent":"orchestrator","kind":"mail","detail":"question","task":"T-1"}`+"\n"+
+		`{"at":"2026-12-05T07:00:00Z","agent":"qa","kind":"kickoff"}`+"\n"), 0o644)
+	out := e.run("", "usage", "--by", "wake")
+	for _, want := range []string{"WAKE", "mail: question", "kickoff"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("--by wake lacks %q:\n%s", want, out)
+		}
+	}
+	var rows []map[string]any
+	json.Unmarshal([]byte(e.run("", "usage", "--by", "task", "--json")), &rows)
+	if len(rows) != 2 || rows[0]["key"] != "" || rows[0]["turns"] != float64(2) || rows[1]["key"] != "T-1" || rows[1]["turns"] != float64(2) {
+		t.Fatalf("--by task: %v", rows)
+	}
+}
+
+// W4 (D75): aw prompt logs a prompt wake.
+func TestPromptLogsWake(t *testing.T) {
+	e := mainTeam(t)
+	e.run("", "up")
+	e.run("", "prompt", "architect", "hi")
+	ws, err := usage.ReadWakes(filepath.Join(e.root, ".aw", "state", "typed.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ws) != 1 || ws[0].Agent != "architect" || ws[0].Kind != "prompt" {
+		t.Fatalf("wakes: %+v", ws)
+	}
+}
+
+// B3: daily_budget and [prices] in aw.toml reach the watcher; budget alerts are on.
+func TestWatchBudgetFromConfig(t *testing.T) {
+	e := usageEnv(t)
+	cfg := filepath.Join(e.root, ".aw", "aw.toml")
+	raw := strings.Replace(string(mustRead(t, cfg)), "[settings]", "[settings]\ndaily_budget = 0.1", 1)
+	raw += "\n[prices.\"claude-opus-5-5\"]\ninput = 5\noutput = 25\ncache_write = 10\ncache_read = 0.5\n"
+	os.WriteFile(cfg, []byte(raw), 0o644)
+	out := e.run("", "watch", "--once")
+	if !strings.Contains(out, "BUDGET Daily budget passed: $0.36 of $0.10") {
+		t.Fatalf("watch output:\n%s", out)
+	}
+	if out := e.run("", "mail", "inbox"); !strings.Contains(out, "Daily budget passed") {
+		t.Fatalf("human inbox:\n%s", out)
+	}
+	if out := e.run("", "watch", "--once"); strings.Contains(out, "BUDGET") {
+		t.Fatalf("once a day:\n%s", out)
 	}
 }

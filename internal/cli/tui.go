@@ -64,13 +64,10 @@ func (b *tuiBackend) Load() (ui.Snapshot, error) {
 	if s.Plans, err = b.plans.Scan(); err != nil {
 		return s, err
 	}
-	srcs, err := p.usageSources(b.d.claudeHome())
-	if err != nil {
+	if s.Turns, err = p.turns(b.d.claudeHome(), b.usage); err != nil {
 		return s, err
 	}
-	if s.Turns, err = b.usage.Read(srcs); err != nil {
-		return s, err
-	}
+	s.BurnAlert = p.Config.Settings.BurnAlert
 	sts, err := p.Manager.Status()
 	if err != nil {
 		return s, err
@@ -143,7 +140,13 @@ func (b *tuiBackend) Prompt(name, text string) error {
 	if err != nil {
 		return err
 	}
-	return b.p.Tmux.SendText(s, text)
+	if err := b.p.Tmux.SendText(s, text); err != nil {
+		return err
+	}
+	quiet := b.d
+	quiet.Stderr = nil // the TUI owns the screen
+	b.p.logPrompt(quiet, name)
+	return nil
 }
 
 func (b *tuiBackend) Kill(name string) error {

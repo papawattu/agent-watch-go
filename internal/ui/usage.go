@@ -10,7 +10,7 @@ import (
 )
 
 // Token and cost views (cycle 16, D73-D74).
-var usageRes, usageModelRes, turnsRes *resource
+var usageRes, usageModelRes, usageWakeRes, turnsRes *resource
 
 // usageToday is today's usage per agent.
 func (a *App) usageToday() map[string]usage.Row {
@@ -37,11 +37,41 @@ func (a *App) tokenLine() string {
 		usage.Human(int64(usage.Rate(a.snap.Turns, a.now()))))
 }
 
-// usageScope is "<period>" or "<period>, by model"; turnsScope is "<agent>, <period>" or
-// "model <name>, <period>".
-func splitUsageScope(scope string) (period string, byModel bool) {
+// A usage scope is "<period>" or "<period>, by model|wake"; a turns scope is "<agent>, <period>",
+// "model <name>, <period>" or "wake <label>, <period>".
+func splitUsageScope(scope string) (period, by string) {
 	period, rest, _ := strings.Cut(scope, ", ")
-	return period, rest == "by model"
+	by, _ = strings.CutPrefix(rest, "by ")
+	if by == "" {
+		by = "agent"
+	}
+	return period, by
+}
+
+var usageBy = map[string]func(usage.Turn) string{"agent": usage.ByAgent, "model": usage.ByModel, "wake": usage.ByWake}
+
+func usageScope(period, by string) (string, *resource) {
+	switch by {
+	case "model":
+		return period + ", by model", usageModelRes
+	case "wake":
+		return period + ", by wake", usageWakeRes
+	}
+	return period, usageRes
+}
+
+// toggleBy switches the usage view between rows by agent and rows by `by`.
+func toggleBy(by string) func(a *App, v *tableView, r row) tea.Cmd {
+	return func(a *App, v *tableView, _ row) tea.Cmd {
+		period, cur := splitUsageScope(v.scope)
+		if cur == by {
+			by = "agent"
+		}
+		v.scope, v.res = usageScope(period, by)
+		v.sortBy = nil
+		v.recompute(a)
+		return nil
+	}
 }
 
 func perTurn(r usage.Row) string {
@@ -53,11 +83,8 @@ func perTurn(r usage.Row) string {
 
 func setPeriod(p string) func(a *App, v *tableView, r row) tea.Cmd {
 	return func(a *App, v *tableView, _ row) tea.Cmd {
-		_, byModel := splitUsageScope(v.scope)
-		v.scope = p
-		if byModel {
-			v.scope += ", by model"
-		}
+		_, by := splitUsageScope(v.scope)
+		v.scope, _ = usageScope(p, by)
 		v.recompute(a)
 		return nil
 	}
@@ -69,14 +96,10 @@ func init() {
 		cols: []string{"AGENT", "TURNS", "IN", "OUT", "CACHE", "COST", "TOK/TURN", "TOOLS", "ERRS", "LAST"},
 		wide: 0,
 		rows: func(a *App, scope string) []row {
-			period, byModel := splitUsageScope(scope)
+			period, by := splitUsageScope(scope)
 			since, _ := usage.Since(period, a.now())
-			by := usage.ByAgent
-			if byModel {
-				by = usage.ByModel
-			}
 			var out []row
-			for _, r := range usage.Sum(a.snap.Turns, since, by) {
+			for _, r := range usage.Sum(a.snap.Turns, since, usageBy[by]) {
 				style := "idle"
 				if r.ToolErrors > 0 {
 					style = "waiting"
@@ -89,10 +112,10 @@ func init() {
 		},
 		bindings: []binding{
 			{hint{"enter", "Turns"}, func(a *App, v *tableView, r row) tea.Cmd {
-				period, byModel := splitUsageScope(v.scope)
+				period, by := splitUsageScope(v.scope)
 				who := r.key
-				if byModel {
-					who = "model " + r.key
+				if by != "agent" {
+					who = by + " " + r.key
 				}
 				return a.push(newTable(turnsRes, who+", "+period, ""))
 			}},
@@ -100,37 +123,34 @@ func init() {
 			{hint{"2", "Today"}, setPeriod("today")},
 			{hint{"3", "7 days"}, setPeriod("7d")},
 			{hint{"4", "All"}, setPeriod("all")},
-			{hint{"m", "By model/agent"}, func(a *App, v *tableView, _ row) tea.Cmd {
-				period, byModel := splitUsageScope(v.scope)
-				v.scope, v.res = period, usageRes
-				if !byModel {
-					v.scope, v.res = period+", by model", usageModelRes
-				}
-				v.sortBy = nil
-				v.recompute(a)
-				return nil
-			}},
+			{hint{"m", "By model"}, toggleBy("model")},
+			{hint{"w", "By wake"}, toggleBy("wake")},
 		},
 		sorts: []sortKey{
 			{"T", "tokens", 1, func(x, y row) bool { return x.data.(usage.Row).Tokens() < y.data.(usage.Row).Tokens() }},
 			{"C", "cost", 5, func(x, y row) bool { return x.data.(usage.Row).Cost < y.data.(usage.Row).Cost }},
 		},
 	}
-	byModel := *usageRes
+	byModel, byWake := *usageRes, *usageRes
 	byModel.cols = append([]string{"MODEL"}, usageRes.cols[1:]...)
-	usageModelRes = &byModel
+	byWake.cols = append([]string{"WAKE"}, usageRes.cols[1:]...)
+	usageModelRes, usageWakeRes = &byModel, &byWake
 	turnsRes = &resource{
 		name: "Turns", crumb: "turns",
-		cols: []string{"TIME", "AGENT", "MODEL", "IN", "OUT", "CACHE", "COST", "TOOLS"},
-		wide: 7,
-		tail: true,
+		cols:     []string{"TIME", "AGENT", "MODEL", "IN", "OUT", "CACHE", "COST", "TOOLS", "WAKE", "TASK"},
+		wide:     7,
+		tail:     true,
+		optional: []int{2, 9, 8},
 		rows: func(a *App, scope string) []row {
 			who, period, _ := strings.Cut(scope, ", ")
 			since, _ := usage.Since(period, a.now())
-			model, isModel := strings.CutPrefix(who, "model ")
+			key := usage.ByAgent
+			if k, rest, ok := strings.Cut(who, " "); ok && usageBy[k] != nil && k != "agent" {
+				key, who = usageBy[k], rest
+			}
 			var out []row
 			for i, t := range a.snap.Turns {
-				if t.Time.Before(since) || (isModel && t.Model != model) || (!isModel && t.Agent != who) {
+				if t.Time.Before(since) || key(t) != who {
 					continue
 				}
 				tools := strings.Join(t.Tools, ", ")
@@ -139,9 +159,38 @@ func init() {
 				}
 				out = append(out, row{key: fmt.Sprint(i), data: t, cells: []string{
 					t.Time.Local().Format("01-02 15:04:05"), t.Agent, dash(t.Model), usage.Human(t.In), usage.Human(t.Out),
-					usage.Human(t.CacheWrite + t.CacheRead), usage.Money(t.Cost, t.CostKnown), dash(tools)}})
+					usage.Human(t.CacheWrite + t.CacheRead), usage.Money(t.Cost, t.CostKnown), dash(tools), dash(t.Wake), dash(t.Task)}})
 			}
 			return out
 		},
 	}
+}
+
+// burning is the agents whose rate is above the snapshot's BurnAlert (D78).
+func (a *App) burning() map[string]bool {
+	out := map[string]bool{}
+	if a.snap.BurnAlert <= 0 {
+		return out
+	}
+	byAgent := map[string][]usage.Turn{}
+	for _, t := range a.snap.Turns {
+		byAgent[t.Agent] = append(byAgent[t.Agent], t)
+	}
+	for name, ts := range byAgent {
+		if usage.Rate(ts, a.now()) > float64(a.snap.BurnAlert) {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+// taskTokens is all tokens attributed to each task (D76).
+func (a *App) taskTokens() map[string]int64 {
+	out := map[string]int64{}
+	for _, t := range a.snap.Turns {
+		if t.Task != "" {
+			out[t.Task] += t.Tokens()
+		}
+	}
+	return out
 }

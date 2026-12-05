@@ -1907,3 +1907,100 @@ Spec: [token-observability](../specs/token-observability.md). The human chose th
 - **Only new sessions are counted.** Agents started before this build have no `sessions.jsonl` entry, so their turns aren't read until they restart.
 - **Subagent (sidechain) turns** in Claude transcripts count toward the agent; they aren't split out.
 - **Claude's `<cwd>` directory** under `projects/` isn't computed. aw globs `projects/*/<id>.jsonl`, which is safe because ids are unique.
+
+---
+
+## Cycle 17: token observability (part 2): wake reasons, task tokens, budgets
+
+Spec: [token-observability](../specs/token-observability.md) §2 (wake reason), §3 (`w` in `:usage`, WAKE in turns, TOKENS on `:tasks`, burning rows) and §5 (budgets), with the decided defaults (alert only).
+
+### Decisions made while planning
+- **D75 The wake log** is `state/typed.jsonl`, one line per line aw types into a pane: `{at, agent, kind, detail, task}`.
+  - **Kinds:**
+    - `kickoff` and `restart` (the watcher's 👋/🔁);
+    - `mail`, where detail is the pending mail kinds (sorted, unique, comma-joined, `-` for none) and task is the one task they name, if exactly one;
+    - `work`, where detail is the first due task's state and task is its id;
+    - `prompt`, from `aw prompt` and the TUI.
+  - Written after the send succeeds. A failed write never fails the send; it's reported once in the watcher's output.
+- **D76 Attribution:**
+  - A turn's wake is the agent's last wake at or before the turn, labelled `kickoff`, `restart`, `mail: <kinds>`, `work: <state>` or `prompt`. Turns with no wake before them get `-`.
+  - A turn's task is its wake's task, if it has one. Otherwise it's the one task the agent owns whose window holds the turn: from the first event that took it out of `new`, to its terminal event (or now). With none or several, there's no task.
+  - Another agent's wakes never touch a turn (rule 37).
+- **D77 Budgets:**
+  - The settings are `daily_budget` (USD, 0 = off), `burn_alert` (tokens per minute per agent, 0 = off) and `burn_for` (default 5m).
+  - The watcher gets `Usage func() ([]usage.Turn, error)`. It mails the human (`--kind status`) once per local day when today's known cost passes the budget (unknown costs are left out and said so). It mails once per episode when an agent's rate stays above `burn_alert` for `burn_for`, and the episode ends when the rate drops below.
+  - The state lives in `watcher.json`. Nothing is ever paused.
+- **D78 Views:**
+  - `:usage` `w` toggles rows by wake (WAKE heading).
+  - The turns view adds WAKE and TASK (optional columns).
+  - `:tasks` adds TOKENS (optional).
+  - An agent whose rate is above `burn_alert` shows `burning` in STATUS's parentheses. The snapshot carries `BurnAlert`.
+  - `aw usage --by wake|task`.
+
+### Plan
+- **W1 `usage.Attribute`:**
+  - Wakes for agent a (kickoff 9:00, mail review-request T-2 9:10, work in-review T-3 9:20, prompt 9:30) and one for b at 9:05.
+  - Turns of a at 8:59, 9:01, 9:11, 9:12, 9:21 and 9:31 get the wakes `-`, kickoff, `mail: review-request` (×2), `work: in-review` and prompt, with the tasks `-`, T-1 (window), T-2, T-2, T-3 and T-1.
+  - At 9:31 T-1 is the only open window: T-4 (9:25–9:28) has closed.
+  - b's wake changes none of a's turns.
+- **W2 the log:** it appends, skips junk lines, and reads back in order.
+- **W3 the watcher logs** a kickoff, a mail nudge (kinds and task) and a work nudge (state and task) to the log it's given. A nudge that isn't sent logs nothing.
+- **W4** `aw prompt builder-1 hi` logs `prompt`.
+- **B1 the budget:**
+  - Turns costing $25 today, with `DailyBudget` 20, mail the human once. A second tick sends nothing.
+  - The next day, with new turns over budget, mails again.
+  - Unknown-cost turns are left out, and the mail says how many.
+- **B2 burning:**
+  - The rate above the threshold sends no mail on the first tick. At `burn_for` later it mails once, and doesn't mail again.
+  - It drops below, then stays above for `burn_for` again: a second mail.
+  - Another agent's burn is separate.
+- **C1** `aw usage --by wake` and `--by task`, from the fixture plus a typed log.
+- **V1:**
+  - `:usage` `w` gives WAKE rows.
+  - The turns view shows WAKE.
+  - `:tasks` shows TOKENS at 160 columns, and the golden at 100 is unchanged (optional).
+  - A burning agent shows `(burning)`.
+- **Existing tests touched (rule 38):** the TUI goldens (optional columns keep them); watcher tests that count files in `state/` (grep); `TestWatchOnce`'s output.
+
+### Red
+- W1, W2: against stubs, 2 failures on assertions.
+- W3, B1, B2: against the new Watcher fields, 3 failures on assertions.
+- C1 (`--by wake|task`) and W4: 2 failures on assertions.
+- V1: 1 failure on an assertion.
+- **Written after their code (no red, so mutations stand in):**
+  - `TestWatchBudgetFromConfig` and `TestBudgetSettings` (the settings wiring): the `cfg-budget` and `budget-once` mutants are caught.
+- Two tests failed for the test's own reasons, not the code's:
+  - W3 reset the idle clock right before the tick, so no work nudge was due yet. The fix was tick, wait, tick.
+
+### Green
+- `usage`: `Wake` (`Label`), `LogWake`/`ReadWakes`, `Window`, `Attribute` (binary search per agent, wake task first, else the single window), and `ByWake`/`ByTask`.
+- **Watcher:**
+  - `logWake` after each successful send: kickoff/restart, mail (sorted kinds, the one task), work (state and task).
+  - `spend`: the daily budget is mailed once per local day; unknown costs are left out and counted in the mail. Burning is tracked per agent episode in `watcher.json`.
+  - `Report.Budget`, `Burning` and `WakeLogErr` are printed by `aw watch`.
+- **CLI:**
+  - `p.turns` (read, wakes, task windows from history: first `new` → x, until the terminal event) is shared by `aw usage`, the TUI backend and the watcher's `usageFeed`. The feed is nil unless a budget or `burn_alert` is set, so the watcher reads no transcripts otherwise.
+  - `aw prompt` and the TUI prompt log `prompt`. A log failure only warns (stderr), or is silent in the TUI.
+- **Config:** `daily_budget`, `burn_alert` and `burn_for`; negatives are errors.
+- **TUI:**
+  - `:usage` has `w` (a WAKE-headed resource) and `m`; both toggle back to agents.
+  - Turns get WAKE and TASK (optional, with MODEL).
+  - `:tasks` gets TOKENS (optional).
+  - Agents' STATUS notes are combined: `busy (stalled 25m, burning)`.
+
+### Mutation spot-checks
+- **Caught (14 targets):**
+  - attribution: window agent, ambiguous windows, the inclusive wake time, `Attribute` in the CLI;
+  - the watcher: budget once a day, unknown cost left out, the burn episode reset, `burn_for`, the work wake, the single task;
+  - wiring and views: the config wiring, the prompt wake, burning in the TUI, task tokens.
+- **Missed at first:** the wake time boundary (no turn at the exact wake instant) and "one task only" (no mail naming two tasks). Both tests were added, and both mutants are now caught.
+
+### Retro
+- Two mutants were INVALID at first (removing a line left variables unused). Rule 43: when a mutant doesn't compile, rewrite it to keep the types (`_ = x`, `>= 0` for `> limit`) rather than drop it, or the target goes unchecked.
+- Writing a test after the wiring happened twice in this phase. Both times a named mutation caught what the missing red would have, but planning the wiring test up front (rule 38's grep found where) is cheaper.
+
+### Known limitations (backlog)
+- **Task windows use the current owner,** so a reassigned task's earlier turns count for the new owner's window. Wakes that name the task are still exact.
+- **Burning uses the 10-minute rate,** so a single huge turn can trigger it if it lasts past `burn_for`.
+- **The watcher's usage feed re-reads the wake log and tasks every tick** (transcripts are incremental).
+- **Sub-agent tokens:** pi's subagent extension runs `--no-session`, so its sub-agents are invisible to aw. Spec 4e covers this.

@@ -41,7 +41,11 @@ func promptCmd(d Deps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return p.Tmux.SendText(session, strings.Join(args[1:], " "))
+			if err := p.Tmux.SendText(session, strings.Join(args[1:], " ")); err != nil {
+				return err
+			}
+			p.logPrompt(d, args[0])
+			return nil
 		},
 	}
 	c.Flags().SetInterspersed(false) // everything after <agent> is text, even "-la" or "--help"

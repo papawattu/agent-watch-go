@@ -82,3 +82,32 @@ func TestUsageCompletes(t *testing.T) {
 		t.Fatalf(":us + tab = %q", got)
 	}
 }
+
+// V1 (cycle 17): rows by wake, WAKE and TASK on turns, TOKENS on tasks, burning agents.
+func TestUsageWakesTasksBurning(t *testing.T) {
+	f := usageFixture()
+	f.snap.Turns[2].Wake, f.snap.Turns[2].Task = "mail: review-request", "T-1"
+	f.snap.Turns[3].Wake, f.snap.Turns[3].Task = "work: in-progress", "T-1"
+	f.snap.Turns[1].Wake = "kickoff"
+	f.snap.BurnAlert = 5000 // builder-1: 51303 tokens in the last 10 minutes = 5130/min
+	h := newWith(t, f, 160, 30)
+	h.has("busy (burning)")
+	h.lacks("idle (burning)")
+	h.cmd("usage")
+	h.keys("w")
+	h.has("Usage(today, by wake)", "WAKE", "mail: review-request", "work: in-progress", "kickoff")
+	h.keys("w")
+	h.has("Usage(today)", "AGENT")
+	h.keys("/builder")
+	h.key(tea.KeyEnter)
+	h.key(tea.KeyEnter)
+	h.has("WAKE", "TASK", "mail: review-request", "T-1")
+	h.cmd("tasks")
+	v := h.a.top().(*tableView)
+	for _, r := range v.rows {
+		if want := map[string]string{"T-1": "101.4k", "T-2": "0"}[r.key]; r.cells[7] != want {
+			t.Errorf("%s TOKENS %q, want %q", r.key, r.cells[7], want)
+		}
+	}
+	h.has("TOKENS")
+}

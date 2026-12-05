@@ -36,6 +36,8 @@ type Turn struct {
 	CostKnown  bool      `json:"cost_known"`
 	Tools      []string  `json:"tools,omitempty"`
 	ToolErrors int       `json:"tool_errors"`
+	Wake       string    `json:"wake,omitempty"` // set by Attribute (D76)
+	Task       string    `json:"task,omitempty"`
 }
 
 // Tokens is every token the turn moved: in, out, cache write and cache read (D70).
@@ -435,3 +437,105 @@ func Money(cost float64, known bool) string {
 	}
 	return fmt.Sprintf("$%.2f", cost)
 }
+
+// Wake is one line aw typed into an agent's pane (D75).
+type Wake struct {
+	At     time.Time `json:"at"`
+	Agent  string    `json:"agent"`
+	Kind   string    `json:"kind"` // kickoff | restart | mail | work | prompt
+	Detail string    `json:"detail,omitempty"`
+	Task   string    `json:"task,omitempty"`
+}
+
+// Label is how a wake shows in views: kickoff, restart, prompt, "mail: <kinds>", "work: <state>".
+func (w Wake) Label() string {
+	if w.Detail != "" && (w.Kind == "mail" || w.Kind == "work") {
+		return w.Kind + ": " + w.Detail
+	}
+	return w.Kind
+}
+
+// LogWake appends one wake to the log at path.
+func LogWake(path string, w Wake) error {
+	b, err := json.Marshal(w)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(append(b, '\n')); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// ReadWakes reads the log, oldest first; a missing log is empty and junk lines are skipped.
+func ReadWakes(path string) ([]Wake, error) {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []Wake
+	for _, l := range bytes.Split(raw, []byte("\n")) {
+		var w Wake
+		if len(bytes.TrimSpace(l)) > 0 && json.Unmarshal(l, &w) == nil && w.Agent != "" {
+			out = append(out, w)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
+	return out, nil
+}
+
+// Window is when an agent owned a task (D76); a zero To means still open.
+type Window struct {
+	Task, Agent string
+	From, To    time.Time
+}
+
+// Attribute sets each turn's Wake (the agent's last wake at or before it, or "-") and Task (the
+// wake's task, else the one window of the agent that holds the turn).
+func Attribute(turns []Turn, wakes []Wake, windows []Window) {
+	byAgent := map[string][]Wake{}
+	for _, w := range wakes {
+		byAgent[w.Agent] = append(byAgent[w.Agent], w)
+	}
+	for _, ws := range byAgent {
+		sort.SliceStable(ws, func(i, j int) bool { return ws[i].At.Before(ws[j].At) })
+	}
+	for i := range turns {
+		t := &turns[i]
+		ws := byAgent[t.Agent]
+		k := sort.Search(len(ws), func(j int) bool { return ws[j].At.After(t.Time) }) - 1
+		t.Wake, t.Task = "-", ""
+		if k >= 0 {
+			t.Wake, t.Task = ws[k].Label(), ws[k].Task
+		}
+		if t.Task != "" {
+			continue
+		}
+		found := ""
+		for _, w := range windows {
+			if w.Agent != t.Agent || t.Time.Before(w.From) || (!w.To.IsZero() && t.Time.After(w.To)) {
+				continue
+			}
+			if found != "" {
+				found = ""
+				break
+			}
+			found = w.Task
+		}
+		t.Task = found
+	}
+}
+
+func ByTask(t Turn) string { return t.Task }
+func ByWake(t Turn) string { return t.Wake }

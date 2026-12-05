@@ -47,6 +47,7 @@ type Snapshot struct {
 	WatcherUp bool
 	Plans     []*plan.Plan // plan and backlog documents (D64)
 	Turns     []usage.Turn // model turns of the sessions aw started (D70)
+	BurnAlert int          // tokens per minute per agent; above it a row shows burning (D78); 0 = off
 }
 
 // Backend is the TUI's only way to read or change anything.

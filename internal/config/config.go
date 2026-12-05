@@ -35,6 +35,10 @@ type Settings struct {
 	TaskStale    Duration `toml:"task_stale"`    // an open, unblocked task unchanged this long = tell the orchestrator
 
 	PlansExclude []string `toml:"plans_exclude"` // globs (relative to the project root) the plan views skip
+
+	DailyBudget float64  `toml:"daily_budget"` // USD per day; the human is mailed once a day past it; 0 = off (D77)
+	BurnAlert   int      `toml:"burn_alert"`   // tokens per minute per agent; mailed after burn_for; 0 = off
+	BurnFor     Duration `toml:"burn_for"`     // default 5m
 }
 
 // Duration is a time.Duration written as a Go duration string ("3m") in aw.toml.
@@ -111,6 +115,9 @@ func Parse(data []byte, personas map[string]*persona.Persona) (*Config, error) {
 	}
 	if m := f.Settings.MaxReminders; m != nil && *m < 0 {
 		return nil, fmt.Errorf("settings: max_reminders must be >= 0, got %d", *m)
+	}
+	if f.Settings.DailyBudget < 0 || f.Settings.BurnAlert < 0 {
+		return nil, fmt.Errorf("settings: daily_budget and burn_alert must be >= 0")
 	}
 	for model, p := range f.Prices {
 		if p.Input < 0 || p.Output < 0 || p.CacheWrite < 0 || p.CacheRead < 0 {

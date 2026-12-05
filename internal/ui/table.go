@@ -399,7 +399,7 @@ func init() {
 		optional: []int{9, 8}, // COST, then TOKENS
 		rows: func(a *App, _ string) []row {
 			var out []row
-			today := a.usageToday()
+			today, burning := a.usageToday(), a.burning()
 			for _, ag := range a.snap.Agents {
 				u := today[ag.Name]
 				ag.Tokens, ag.Cost, ag.CostKnown = u.Tokens(), u.Cost, u.Turns == 0 || u.CostKnown
@@ -413,8 +413,15 @@ func init() {
 				}
 				st, bold := agentStyle(ag)
 				status := dash(ag.Status)
+				var notes []string
 				if ag.Alert != "" {
-					status += " (" + ag.Alert + ")"
+					notes = append(notes, ag.Alert)
+				}
+				if burning[ag.Name] {
+					notes = append(notes, "burning")
+				}
+				if len(notes) > 0 {
+					status += " (" + strings.Join(notes, ", ") + ")"
 				}
 				out = append(out, row{key: ag.Name, style: st, bold: bold, data: ag, cells: []string{
 					ag.Name, dash(ag.Persona), state, status, dash(ag.Task), dash(ag.Runtime), dash(ag.Model),
@@ -456,13 +463,16 @@ func init() {
 	}
 	tasksRes = &resource{
 		name: "Tasks", crumb: "tasks",
-		cols: []string{"ID", "TITLE", "STATE", "OWNER", "REVIEWER", "BRANCH", "AGE"},
-		wide: 1,
+		cols:     []string{"ID", "TITLE", "STATE", "OWNER", "REVIEWER", "BRANCH", "AGE", "TOKENS"},
+		wide:     1,
+		optional: []int{7},
 		rows: func(a *App, _ string) []row {
 			var out []row
+			tokens := a.taskTokens()
 			for _, t := range a.snap.Tasks {
 				out = append(out, row{key: t.ID, style: taskStyle(t.State), data: t, cells: []string{
-					t.ID, t.Title, t.State, dash(t.Owner), dash(t.Reviewer), dash(t.Branch), age(a.now(), t.Created)}})
+					t.ID, t.Title, t.State, dash(t.Owner), dash(t.Reviewer), dash(t.Branch), age(a.now(), t.Created),
+					usage.Human(tokens[t.ID])}})
 			}
 			return out
 		},
