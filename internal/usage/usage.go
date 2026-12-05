@@ -1,0 +1,437 @@
+// Package usage reads token use from the harness transcripts of the sessions aw started
+// (Claude Code and pi), incrementally, and sums it (D69-D73). It never writes a transcript.
+package usage
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Price is USD per million tokens.
+type Price struct {
+	Input      float64 `toml:"input"`
+	Output     float64 `toml:"output"`
+	CacheWrite float64 `toml:"cache_write"`
+	CacheRead  float64 `toml:"cache_read"`
+}
+
+// Turn is one model response.
+type Turn struct {
+	Agent      string    `json:"agent"`
+	Runtime    string    `json:"runtime"`
+	Model      string    `json:"model"`
+	Time       time.Time `json:"time"`
+	In         int64     `json:"in"`
+	Out        int64     `json:"out"`
+	CacheWrite int64     `json:"cache_write"`
+	CacheRead  int64     `json:"cache_read"`
+	Cost       float64   `json:"cost"`
+	CostKnown  bool      `json:"cost_known"`
+	Tools      []string  `json:"tools,omitempty"`
+	ToolErrors int       `json:"tool_errors"`
+}
+
+// Tokens is every token the turn moved: in, out, cache write and cache read (D70).
+func (t Turn) Tokens() int64 { return t.In + t.Out + t.CacheWrite + t.CacheRead }
+
+// Source is one agent's transcript: a file (claude-code) or a directory of them (pi).
+type Source struct{ Agent, Runtime, Path string }
+
+// Session is one start of an agent (from agent.SessionRecord).
+type Session struct{ ID, Runtime string }
+
+// Sources are the transcripts of an agent's sessions that exist (D69): for claude-code
+// <claudeHome>/projects/*/<id>.jsonl, for pi the agent's sessions dir.
+func Sources(claudeHome, agent string, sessions []Session, piDir string) []Source {
+	var out []Source
+	pi := false
+	for _, s := range sessions {
+		switch s.Runtime {
+		case "claude-code":
+			if s.ID == "" || strings.ContainsAny(s.ID, `/\*?[`) {
+				continue
+			}
+			ms, _ := filepath.Glob(filepath.Join(claudeHome, "projects", "*", s.ID+".jsonl"))
+			for _, m := range ms {
+				out = append(out, Source{Agent: agent, Runtime: s.Runtime, Path: m})
+			}
+		case "pi":
+			pi = true
+		}
+	}
+	if pi {
+		if st, err := os.Stat(piDir); err == nil && st.IsDir() {
+			out = append(out, Source{Agent: agent, Runtime: "pi", Path: piDir})
+		}
+	}
+	return out
+}
+
+// Reader reads transcripts incrementally (D72). It isn't safe for concurrent use.
+type Reader struct {
+	Prices    map[string]Price
+	BytesRead int64 // bytes read from disk, over the reader's life
+	Skipped   int   // lines that didn't parse
+
+	files map[string]*file
+}
+
+type file struct {
+	offset int64
+	turns  []Turn
+	byMsg  map[string]int // claude message id -> turn
+	byTool map[string]int // tool call id -> turn
+}
+
+// Read returns every turn of the sources, reading only what was added since the last call.
+func (r *Reader) Read(srcs []Source) ([]Turn, error) {
+	if r.files == nil {
+		r.files = map[string]*file{}
+	}
+	var out []Turn
+	for _, s := range srcs {
+		paths := []string{s.Path}
+		if st, err := os.Stat(s.Path); err == nil && st.IsDir() {
+			paths, _ = filepath.Glob(filepath.Join(s.Path, "*.jsonl"))
+			sort.Strings(paths)
+		}
+		for _, p := range paths {
+			f, err := r.read(s, p)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, f.turns...)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Time.Before(out[j].Time) })
+	return out, nil
+}
+
+func (r *Reader) read(s Source, path string) (*file, error) {
+	f := r.files[path]
+	st, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			delete(r.files, path)
+			return &file{}, nil
+		}
+		return nil, err
+	}
+	if f == nil || st.Size() < f.offset {
+		f = &file{byMsg: map[string]int{}, byTool: map[string]int{}}
+		r.files[path] = f
+	}
+	if st.Size() == f.offset {
+		return f, nil
+	}
+	h, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	if _, err := h.Seek(f.offset, io.SeekStart); err != nil {
+		return nil, err
+	}
+	raw, err := io.ReadAll(h)
+	if err != nil {
+		return nil, err
+	}
+	r.BytesRead += int64(len(raw))
+	end := bytes.LastIndexByte(raw, '\n')
+	if end < 0 {
+		return f, nil // only a partial line so far
+	}
+	for _, line := range bytes.Split(raw[:end], []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var ok bool
+		if s.Runtime == "pi" {
+			ok = r.piLine(f, s, line)
+		} else {
+			ok = r.claudeLine(f, s, line)
+		}
+		if !ok {
+			r.Skipped++
+		}
+	}
+	f.offset += int64(end + 1)
+	return f, nil
+}
+
+type claudeLine struct {
+	Type      string    `json:"type"`
+	Timestamp time.Time `json:"timestamp"`
+	Message   *struct {
+		ID      string          `json:"id"`
+		Model   string          `json:"model"`
+		Content json.RawMessage `json:"content"`
+		Usage   *struct {
+			In         int64 `json:"input_tokens"`
+			Out        int64 `json:"output_tokens"`
+			CacheWrite int64 `json:"cache_creation_input_tokens"`
+			CacheRead  int64 `json:"cache_read_input_tokens"`
+		} `json:"usage"`
+	} `json:"message"`
+}
+
+type block struct {
+	Type      string `json:"type"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	ToolUseID string `json:"tool_use_id"`
+	IsError   bool   `json:"is_error"`
+}
+
+func blocks(raw json.RawMessage) []block {
+	var bs []block
+	if len(raw) == 0 || raw[0] != '[' {
+		return nil
+	}
+	json.Unmarshal(raw, &bs)
+	return bs
+}
+
+// claudeLine adds one transcript line. Claude Code writes a line per content block, each
+// repeating the message's usage, so usage is taken once per message id (D70).
+func (r *Reader) claudeLine(f *file, s Source, line []byte) bool {
+	var l claudeLine
+	if err := json.Unmarshal(line, &l); err != nil {
+		return false
+	}
+	if l.Message == nil {
+		return true
+	}
+	switch l.Type {
+	case "assistant":
+		if l.Message.Usage == nil {
+			return true
+		}
+		i, seen := f.byMsg[l.Message.ID]
+		if !seen || l.Message.ID == "" {
+			u := l.Message.Usage
+			t := Turn{Agent: s.Agent, Runtime: s.Runtime, Model: l.Message.Model, Time: l.Timestamp,
+				In: u.In, Out: u.Out, CacheWrite: u.CacheWrite, CacheRead: u.CacheRead}
+			r.price(&t, 0, false)
+			f.turns = append(f.turns, t)
+			i = len(f.turns) - 1
+			f.byMsg[l.Message.ID] = i
+		}
+		for _, b := range blocks(l.Message.Content) {
+			if b.Type == "tool_use" {
+				f.turns[i].Tools = append(f.turns[i].Tools, b.Name)
+				f.byTool[b.ID] = i
+			}
+		}
+	case "user":
+		for _, b := range blocks(l.Message.Content) {
+			if b.Type == "tool_result" && b.IsError {
+				f.toolError(b.ToolUseID)
+			}
+		}
+	}
+	return true
+}
+
+func (f *file) toolError(id string) {
+	if i, ok := f.byTool[id]; ok {
+		f.turns[i].ToolErrors++
+	} else if len(f.turns) > 0 {
+		f.turns[len(f.turns)-1].ToolErrors++
+	}
+}
+
+type piLine struct {
+	Type      string    `json:"type"`
+	Timestamp time.Time `json:"timestamp"`
+	Message   *struct {
+		Role       string          `json:"role"`
+		Model      string          `json:"model"`
+		Content    json.RawMessage `json:"content"`
+		ToolCallID string          `json:"toolCallId"`
+		IsError    bool            `json:"isError"`
+		Usage      *struct {
+			In         int64 `json:"input"`
+			Out        int64 `json:"output"`
+			CacheRead  int64 `json:"cacheRead"`
+			CacheWrite int64 `json:"cacheWrite"`
+			Cost       *struct {
+				Total float64 `json:"total"`
+			} `json:"cost"`
+		} `json:"usage"`
+	} `json:"message"`
+}
+
+func (r *Reader) piLine(f *file, s Source, line []byte) bool {
+	var l piLine
+	if err := json.Unmarshal(line, &l); err != nil {
+		return false
+	}
+	if l.Type != "message" || l.Message == nil {
+		return true
+	}
+	m := l.Message
+	switch m.Role {
+	case "assistant":
+		if m.Usage == nil {
+			return true
+		}
+		u := m.Usage
+		t := Turn{Agent: s.Agent, Runtime: s.Runtime, Model: m.Model, Time: l.Timestamp,
+			In: u.In, Out: u.Out, CacheWrite: u.CacheWrite, CacheRead: u.CacheRead}
+		reported, known := 0.0, u.Cost != nil
+		if known {
+			reported = u.Cost.Total
+		}
+		r.price(&t, reported, known)
+		f.turns = append(f.turns, t)
+		i := len(f.turns) - 1
+		for _, b := range blocks(m.Content) {
+			if b.Type == "toolCall" {
+				f.turns[i].Tools = append(f.turns[i].Tools, b.Name)
+				f.byTool[b.ID] = i
+			}
+		}
+	case "toolResult":
+		if m.IsError {
+			f.toolError(m.ToolCallID)
+		}
+	}
+	return true
+}
+
+// price sets a turn's cost (D71): a [prices] row wins, then what the harness reported.
+func (r *Reader) price(t *Turn, reported float64, known bool) {
+	if p, ok := r.Prices[t.Model]; ok {
+		t.Cost = (float64(t.In)*p.Input + float64(t.Out)*p.Output +
+			float64(t.CacheWrite)*p.CacheWrite + float64(t.CacheRead)*p.CacheRead) / 1e6
+		t.CostKnown = true
+		return
+	}
+	t.Cost, t.CostKnown = reported, known
+}
+
+// Row is a sum of turns.
+type Row struct {
+	Key        string    `json:"key"`
+	Turns      int       `json:"turns"`
+	In         int64     `json:"in"`
+	Out        int64     `json:"out"`
+	CacheWrite int64     `json:"cache_write"`
+	CacheRead  int64     `json:"cache_read"`
+	Cost       float64   `json:"cost"`
+	CostKnown  bool      `json:"cost_known"`
+	Tools      int       `json:"tools"`
+	ToolErrors int       `json:"tool_errors"`
+	Last       time.Time `json:"last"`
+}
+
+func (r Row) Tokens() int64 { return r.In + r.Out + r.CacheWrite + r.CacheRead }
+
+// Add counts one turn into the row.
+func (r *Row) Add(t Turn) {
+	if r.Turns == 0 {
+		r.CostKnown = true
+	}
+	r.Turns++
+	r.In += t.In
+	r.Out += t.Out
+	r.CacheWrite += t.CacheWrite
+	r.CacheRead += t.CacheRead
+	r.Cost += t.Cost
+	r.CostKnown = r.CostKnown && t.CostKnown
+	r.Tools += len(t.Tools)
+	r.ToolErrors += t.ToolErrors
+	if t.Time.After(r.Last) {
+		r.Last = t.Time
+	}
+}
+
+func ByAgent(t Turn) string { return t.Agent }
+func ByModel(t Turn) string { return t.Model }
+
+// Sum groups the turns at or after since, sorted by key.
+func Sum(turns []Turn, since time.Time, by func(Turn) string) []Row {
+	rows := map[string]*Row{}
+	for _, t := range turns {
+		if t.Time.Before(since) {
+			continue
+		}
+		k := by(t)
+		if rows[k] == nil {
+			rows[k] = &Row{Key: k}
+		}
+		rows[k].Add(t)
+	}
+	out := make([]Row, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, *r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out
+}
+
+// RateWindow is how far back Rate looks.
+const RateWindow = 10 * time.Minute
+
+// Rate is tokens per minute over the last RateWindow.
+func Rate(turns []Turn, now time.Time) float64 {
+	var n int64
+	for _, t := range turns {
+		if !t.Time.Before(now.Add(-RateWindow)) && !t.Time.After(now) {
+			n += t.Tokens()
+		}
+	}
+	return float64(n) / RateWindow.Minutes()
+}
+
+// Periods are the named periods, shortest first (D73).
+var Periods = []string{"hour", "today", "7d", "all"}
+
+// Since turns a period (hour, today, 7d, all, or a Go duration) into its start.
+func Since(period string, now time.Time) (time.Time, error) {
+	switch period {
+	case "hour":
+		return now.Add(-time.Hour), nil
+	case "today":
+		y, m, d := now.Date()
+		return time.Date(y, m, d, 0, 0, 0, 0, now.Location()), nil
+	case "7d":
+		return now.Add(-7 * 24 * time.Hour), nil
+	case "all", "":
+		return time.Time{}, nil
+	}
+	d, err := time.ParseDuration(period)
+	if err != nil || d <= 0 {
+		return time.Time{}, fmt.Errorf("unknown period %q (hour, today, 7d, all, or a duration such as 24h)", period)
+	}
+	return now.Add(-d), nil
+}
+
+// Human writes a token count short: 999, 12.3k, 1.24M.
+func Human(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.2fM", float64(n)/1e6)
+	case n >= 10_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1e3)
+	case n >= 1000:
+		return fmt.Sprintf("%.2fk", float64(n)/1e3)
+	}
+	return fmt.Sprint(n)
+}
+
+// Money writes a cost, or "-" when part of it is unknown (D71).
+func Money(cost float64, known bool) string {
+	if !known {
+		return "-"
+	}
+	return fmt.Sprintf("$%.2f", cost)
+}

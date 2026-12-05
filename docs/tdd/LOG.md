@@ -1768,3 +1768,142 @@ Spec: [plan-backlog-view](../specs/plan-backlog-view.md). The human decided on 2
 - coxswain REVIEW docs with real "Questions for the owner" sections are still listed as backlog sources. Decided rows inside bullet lists aren't recognised (only the word "decided"). `plans_exclude` is the way out.
 - There's no `o` to open `$EDITOR` at a slice (in the spec). UPDATED is the mtime, not the git time (D67).
 - The slices table has no sort keys, and backlog rows can't be turned into tasks (only slices can).
+
+---
+
+## Cycle 16: token and cost observability (part 1)
+
+Spec: [token-observability](../specs/token-observability.md). The human chose the defaults on 2026-12-05. This cycle covers spec §1 (attribution), §2 (reading and cost, without wake reasons), §3 (the header, the `:agents` columns and `:usage`, without wake rows) and §4 (`aw usage --by agent|model`). Cycle 17 covers wake reasons, task tokens and budgets.
+
+### What the transcripts look like (checked 2026-12-05)
+- **Claude Code:**
+  - One line per content block of an assistant message. Every line repeats `message.usage` (`input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`), so usage must be counted **once per `message.id`**.
+  - Tool calls are `tool_use` blocks. Failures are `tool_result` blocks with `is_error: true` in later `user` lines.
+  - There is no cost field.
+- **pi:**
+  - One `{"type":"message"}` line per message. Assistant messages carry `usage` (`input`, `output`, `cacheRead`, `cacheWrite`, `cost.total`), `model`, and `toolCall` blocks.
+  - Tool failures are `toolResult` messages with `isError: true`.
+  - vLLM reports a cost of 0.
+
+### Decisions made while planning
+- **D69 Attribution:**
+  - The session id in `session.json` becomes a UUIDv4, new at every start.
+  - Claude Code gets `--session-id <id>`. pi gets `--session-dir <state>/<agent>.sessions`, the same directory across restarts.
+  - Every start appends `{id, runtime, model, started}` to `state/<agent>.sessions.jsonl`. That log is the only list of transcripts aw reads: for claude, `<claude home>/projects/*/<id>.jsonl`; for pi, every `*.jsonl` in the agent's sessions dir. The claude home is `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
+- **D70 `internal/usage`:**
+  - A `Turn` is one model response: agent, time, model, in, out, cache write, cache read, cost (and whether it's known), tool calls by name, and tool errors. An error counts against the turn that made the call, which is the last turn before it in the file.
+  - Total tokens = in + out + cache write + cache read.
+- **D71 Cost:**
+  - A `[prices."<model>"]` table (USD per million tokens: `input`, `output`, `cache_write`, `cache_read`) wins when it has the model.
+  - Otherwise pi's own `cost.total` is used, which is known (vLLM's 0 is a real 0).
+  - Otherwise the cost is unknown, and any sum that includes an unknown cost shows `-`, never a partial number as if it were whole.
+- **D72 Reading is incremental:**
+  - The reader keeps a byte offset per file and holds back a trailing partial line.
+  - A file that shrank is read again from 0, and its old turns are dropped.
+  - A line that doesn't parse is skipped and counted (`Skipped`), never fatal.
+- **D73 Periods:**
+  - `hour`, `today` (since local midnight), `7d` and `all`.
+  - The rate is the tokens of the last 10 minutes divided by 10.
+  - The header reads `Tokens 1.24M today · $3.41 · 12.3k/min`; the `$` part is `-` when unknown and absent when no claude or pi agent ever ran.
+- **D74 Views:**
+  - `:agents` gets TOKENS and COST (today) before ACTIVE, with sort key `T`.
+  - `:usage` (`:us`) lists agents (AGENT, TURNS, IN, OUT, CACHE, COST, TOK/TURN, TOOLS, ERRS, LAST). `1`–`4` choose the period, `m` toggles rows by model, and `enter` opens the agent's turns (TIME, MODEL, IN, OUT, CACHE, COST, TOOLS).
+  - `aw usage [--since 24h|today|all] [--by agent|model] [--json]`.
+
+### Plan
+- **S1 (agent):**
+  - Spawning a claude-code agent puts `--session-id <uuid>` on its command line, matching `session.json`. A second start gets a different id.
+  - pi gets `--session-dir <home>/state/<agent>.sessions`.
+  - `sessions.jsonl` gains one line per start, with the runtime and model. Shell gets neither flag but still a log line.
+  - Mutation targets: the uuid version bits, the append (not overwrite), and the pi flag.
+- **R1 (runtime):** `Spec.SessionID` and `Spec.SessionDir` show up on the command lines, quoted safely.
+- **U1 Claude fixture:**
+  - One message split across 3 lines (thinking, text, `tool_use` Bash): one turn, not three, with the exact tokens and Tools `[Bash]`.
+  - A later `tool_result` with `is_error` gives that turn 1 error. A `user` prompt line adds nothing.
+- **U2 pi fixture:** two assistant messages (one with a toolCall `bash`, then an `isError` toolResult). The tokens come from `usage`, and the cost from `cost.total` (0, known).
+- **U3 Cost:**
+  - With `[prices]` for `claude-opus-5-5` the claude turn's cost is exact.
+  - With no price it's unknown, and `Sum` over a known and an unknown turn reports `CostKnown=false`.
+  - A price for the pi model overrides pi's cost.
+- **U4 Incremental:**
+  - A second `Read` with nothing new parses 0 bytes (`BytesRead`).
+  - An appended half line isn't a turn until its newline arrives.
+  - A truncated file is re-read, and its old turns are gone.
+  - A garbage line is skipped and counted.
+- **U5 Sources:**
+  - Only transcripts named in `sessions.jsonl` are read. A transcript of another session in the same claude project dir must not count (rule 37).
+  - Two agents in one cwd get separate totals.
+- **U6 Sum:**
+  - by agent and by model;
+  - `since` cuts at the boundary (a turn exactly at it counts; one a second before doesn't);
+  - the rate over 10 minutes;
+  - `Today` is local midnight.
+- **C1 `aw usage`:**
+  - In a temp project with HOME pointed at a temp dir holding fixture transcripts for two agents, the table has AGENT, TURNS, TOKENS and COST. `--by model` gives one row per model.
+  - `--json` has exact numbers, and `--since 1h` drops the old turns. A bad `--since` or `--by` is an error.
+- **C2 Config:** `[prices."m"]` parses. A negative price is an error, and so is an unknown key (KnownFields as elsewhere).
+- **V1 TUI:**
+  - The header shows `Tokens … today`.
+  - `:agents` has TOKENS and COST, with `-` for an unknown cost and `0` for an agent with no turns. `T` sorts by tokens.
+- **V2 `:usage`:**
+  - The rows for `today`. `1` switches to `hour` (the title says so, and the rows change).
+  - `m` gives model rows, and `enter` on an agent gives its turns.
+  - `:` completion offers `usage`.
+- **Existing tests touched (rule 38, whole-repo grep):**
+  - the `:agents` column assertions in `internal/ui` (UNREAD/ACTIVE positions, sort-key column indexes);
+  - the runtime command-line tests for claude and pi (new flags);
+  - the agent session-id tests (hex → uuid);
+  - the `TestE2E*` command-line checks, if any match on full commands.
+
+### Red
+- S1, R1: 3 failures on assertions (a hex id, no flags).
+- U1–U6: the first run panicked in TestCost (indexing an empty result), which breaks rule 30. Guards were added, and the re-run gave 6 failures, all on assertions.
+- C1, C2: failures on assertions.
+- V1, V2: 4 failures on assertions.
+- V3 (`TestTUIBackendTurns`) was written **after** the backend wiring, so it never went red. A mutation (dropping `s.Turns`) stood in for it and was caught.
+
+### Green
+- `internal/agent`: UUIDv4 ids, `Sessions`/`SessionDir`/`logSession`, and `SessionID`/`SessionDir` passed in the Spec. `internal/runtime`: `--session-id` for claude, `--session-dir` for pi.
+- `internal/usage`:
+  - reading: Reader (offsets, partial lines, shrink, skip), the claude parser (usage once per message id, tools and errors by tool id), the pi parser, and `price`;
+  - summing and formatting: `Sum`/`Row`, `Rate`, `Since`, `Human`, `Money`.
+- `config`: `[prices]`, with a negative price an error.
+- CLI: `aw usage`. The TUI backend keeps one Reader.
+- **TUI:**
+  - `:agents` gets TOKENS/COST and sort `T`.
+  - `:usage`/`:us` has periods `1`–`4`, `m` swaps to a MODEL-headed resource, and `enter` opens the turns.
+- **Layout (rule 38 predicted it):** a fifth header line and two more columns broke TestFrameGolden, TestSizes and TestRefreshErrorsAndFlashFade (MODEL was cut at 100 columns, and rows were lost at height 12).
+  - Rather than change the goldens, the total moved to the right of the crumbs line, shown only once there are transcripts.
+  - Tables got `optional` columns, which are dropped (COST, then TOKENS) before any column is cut.
+  - The goldens are unchanged.
+- **Test fix:** `Human` writes one decimal above 10k (`115.3k`); the test had two.
+- **Checked against the installed harnesses:** `claude --help` lists `--session-id <uuid>`, and `pi --help` lists `--session-dir <dir>`.
+
+### Mutation spot-checks
+- **Caught:**
+  - UUID version bits
+  - append vs truncate of the sessions log
+  - the pi flag
+  - per-message dedup
+  - shrink re-read
+  - partial lines
+  - price
+  - known-cost propagation
+  - sources by id (rule 37)
+  - inclusive since
+  - negative price
+  - backend turns
+  - optional columns
+  - by-model swap
+- **Equivalent:** the early return when a file hasn't grown only saves an open; it reads 0 bytes either way.
+- **Missed at first, now caught:** the turns view's agent filter and the agents view's unknown cost. Both were missing assertions (a `lacks` and a COST cell check).
+
+### Retro
+- A test that only checks a string is "in the view" can't tell rows apart: "$0.00" was on screen from another row. Rule 42: when a value is per row, assert the row's cell, not the screen.
+- Layout changes go through the existing goldens. Here that steered the design (the crumbs line, optional columns) instead of re-blessing the goldens.
+
+### Known limitations (backlog)
+- **Wake reasons, task tokens, and budget and burn alerts** are cycle 17.
+- **Only new sessions are counted.** Agents started before this build have no `sessions.jsonl` entry, so their turns aren't read until they restart.
+- **Subagent (sidechain) turns** in Claude transcripts count toward the agent; they aren't split out.
+- **Claude's `<cwd>` directory** under `projects/` isn't computed. aw globs `projects/*/<id>.jsonl`, which is safe because ids are unique.

@@ -23,6 +23,8 @@ type Spec struct {
 	PiHome         string   // the user's pi agent dir, for models.json (D33)
 	// Skill is the agent-watch skill's files (path in the skill dir -> content); nil = none (D59).
 	Skill map[string][]byte
+	// SessionID (claude-code) and SessionDir (pi) give each agent session its own transcript (D69).
+	SessionID, SessionDir string
 }
 
 // Servers are MCP server definitions by name, as in .aw/mcp.json.
@@ -162,6 +164,9 @@ func (claudeCode) Launch(s Spec) (Launch, error) {
 		args = append(args, "--model", s.Model)
 	}
 	args = append(args, "--append-system-prompt-file", s.PromptFile, "--settings", s.SettingsFile)
+	if s.SessionID != "" {
+		args = append(args, "--session-id", s.SessionID) // D69: one transcript per agent session
+	}
 	allowed, denied, err := toolFlags("claude-code", claudeTools, s.Allow, EffectiveDeny(s.Readonly, s.Deny))
 	if err != nil {
 		return Launch{}, err
@@ -260,6 +265,9 @@ func (pi) Launch(s Spec) (Launch, error) {
 	}
 	// --approve: without it pi stops at a project-trust prompt inside tmux.
 	args = append(args, "--append-system-prompt", s.PromptFile, "--name", s.Agent, "--approve", "-e", ext)
+	if s.SessionDir != "" {
+		args = append(args, "--session-dir", s.SessionDir) // D69
+	}
 	allowed, denied, err := toolFlags("pi", piTools, s.Allow, EffectiveDeny(s.Readonly, s.Deny))
 	if err != nil {
 		return Launch{}, err

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -516,5 +517,56 @@ func TestSpawnWithoutSkill(t *testing.T) {
 	}
 	if s, _ := m.Session("architect"); strings.Contains(s.Kickoff, "skill") {
 		t.Fatalf("no skill, no mention: %q", s.Kickoff)
+	}
+}
+
+// S1 (D69): every start gets a UUID, passed to the harness and logged in sessions.jsonl.
+func TestSpawnLogsSessions(t *testing.T) {
+	m, f := setup(t, mainOnlyTeam)
+	uuid := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	var ids []string
+	for i := 0; i < 2; i++ {
+		if i > 0 {
+			if err := m.Stop("orchestrator"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := m.Spawn("orchestrator"); err != nil {
+			t.Fatal(err)
+		}
+		s, _ := m.Session("orchestrator")
+		if !uuid.MatchString(s.ID) {
+			t.Fatalf("session id %q isn't a UUIDv4", s.ID)
+		}
+		if cmd := f.Created[len(f.Created)-1].Cmd; !strings.Contains(cmd, "--session-id "+s.ID) {
+			t.Fatalf("claude command lacks the id: %s", cmd)
+		}
+		ids = append(ids, s.ID)
+	}
+	recs, err := m.Sessions("orchestrator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 2 || recs[0].ID != ids[0] || recs[1].ID != ids[1] || recs[0].Runtime != "claude-code" || recs[0].Started.IsZero() {
+		t.Fatalf("sessions log: %+v (ids %v)", recs, ids)
+	}
+	if recs, err := m.Sessions("architect"); err != nil || len(recs) != 0 {
+		t.Fatalf("never started: %+v %v", recs, err)
+	}
+}
+
+// S1: pi agents keep their sessions in one dir under .aw/state; the log records runtime and model.
+func TestSpawnPiSessionDir(t *testing.T) {
+	m, f, _ := harnessSetup(t, []string{"pi", "claude"}, map[string]string{"b": piFirst})
+	if err := m.Spawn("b"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := f.Created[len(f.Created)-1].Cmd
+	if !strings.Contains(cmd, "--session-dir "+filepath.Join(m.Home, "state", "b.sessions")) || strings.Contains(cmd, "--session-id") {
+		t.Fatalf("pi command: %s", cmd)
+	}
+	recs, err := m.Sessions("b")
+	if err != nil || len(recs) != 1 || recs[0].Runtime != "pi" || recs[0].Model != "vllm/qwen3.8-27b" {
+		t.Fatalf("sessions: %+v %v", recs, err)
 	}
 }

@@ -1,6 +1,6 @@
 # Spec: token and cost observability in aw tui
 
-**Status:** draft. The open decisions (Q1–Q5) need the human's answers. Author: Claude, 2026-12-05. It comes before [lessons](lessons.md), which builds on its numbers (lessons §1–2 move here).
+**Status:** decided (the human, 2026-12-05: "use your defaults"), see Decisions. Author: Claude. Cycle 16 builds attribution, reading, cost, `aw usage`, the header, the `:agents` columns and `:usage`. Cycle 17 builds wake reasons, task tokens and budgets. It comes before [lessons](lessons.md), which builds on its numbers (lessons §1–2 move here).
 
 ## Problem
 
@@ -61,7 +61,14 @@ The data exists, but outside aw:
 6. A task's TOKENS counts only turns of its owner or mover inside its active window (rule 37: a fixture turn by the same agent on another task must not count).
 7. `daily_budget` passed → exactly one mail per day. Burning above `burn_alert` for 5 minutes → one mail per episode.
 
-## Open decisions (for the human)
+## Decisions (human, 2026-12-05: the proposed defaults)
+- **Q1:** aw ships no prices. You fill in `[prices]`, and a claude model without a price shows `-`.
+- **Q2:** TOKENS and COST columns on `:agents`, plus the `:usage` view.
+- **Q3:** budgets only alert; they never pause an agent.
+- **Q4:** aw reads the harness transcripts, read-only, and only those of sessions it started.
+- **Q5:** this comes before lessons.
+
+## The questions as asked
 - **Q1. Prices:** do you fill in `[prices]` yourself (proposed: aw ships no prices, since they change), or should `aw init` write a starter table you check?
 - **Q2. Views:** are the `:agents` columns plus `:usage` right, or do you want token use on the agents view only?
 - **Q3. Budgets:** alert only (proposed), or also pause the agent (stop nudging it) when the daily budget is exceeded?

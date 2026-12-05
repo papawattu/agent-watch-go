@@ -1,0 +1,103 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// usageEnv is a project where the orchestrator ran on claude-code and qa on pi, with their
+// transcripts where the harnesses put them (HOME is a temp dir).
+func usageEnv(t *testing.T) *env {
+	e := initialised(t)
+	home := t.TempDir()
+	e.vars["HOME"] = home
+	e.clk = time.Date(2026, 12, 5, 9, 30, 0, 0, time.UTC)
+	fixture := func(name string) []byte {
+		raw, err := os.ReadFile(filepath.Join("..", "usage", "testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	put := func(path string, raw []byte) {
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := filepath.Join(e.root, ".aw", "state")
+	id := "11111111-1111-4111-8111-111111111111"
+	put(filepath.Join(home, ".claude", "projects", "-w", id+".jsonl"), fixture("claude.jsonl"))
+	put(filepath.Join(home, ".claude", "projects", "-w", "22222222-2222-4222-8222-222222222222.jsonl"), fixture("claude.jsonl"))
+	put(filepath.Join(state, "orchestrator.sessions.jsonl"), []byte(`{"id":"`+id+`","runtime":"claude-code","model":"claude-opus-5-5","started":"2026-12-05T08:59:00Z"}`+"\n"))
+	put(filepath.Join(state, "qa.sessions.jsonl"), []byte(`{"id":"p1","runtime":"pi","started":"2026-12-05T07:59:00Z"}`+"\n"))
+	put(filepath.Join(state, "qa.sessions", "s.jsonl"), fixture("pi.jsonl"))
+	return e
+}
+
+// C1: aw usage by agent and by model, as a table and as JSON.
+func TestUsageCLI(t *testing.T) {
+	e := usageEnv(t)
+	out := e.run("", "usage")
+	for _, want := range []string{"AGENT", "TURNS", "TOKENS", "COST", "orchestrator", "qa", "$0.00", "-"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("usage lacks %q:\n%s", want, out)
+		}
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(e.run("", "usage", "--json")), &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0]["key"] != "orchestrator" || rows[0]["turns"] != float64(2) || rows[0]["out"] != float64(400) ||
+		rows[0]["cost_known"] != false || rows[1]["key"] != "qa" || rows[1]["tokens"] != float64(13921+27040) || rows[1]["tool_errors"] != float64(1) {
+		t.Fatalf("json: %v", rows)
+	}
+	recent := e.run("", "usage", "--since", "1h", "--json")
+	if strings.Contains(recent, `"qa"`) || !strings.Contains(recent, `"orchestrator"`) {
+		t.Fatalf("--since 1h keeps only the claude turns (09:00), not pi's (08:00):\n%s", recent)
+	}
+	if out := e.run("", "usage", "--by", "model"); !strings.Contains(out, "claude-opus-5-5") || !strings.Contains(out, "qwen3.8-27b") || !strings.Contains(out, "MODEL") {
+		t.Fatalf("--by model:\n%s", out)
+	}
+	e.fails("", "period", "usage", "--since", "yesterday")
+	e.fails("", "--by", "usage", "--by", "colour")
+	os.WriteFile(filepath.Join(e.root, ".aw", "aw.toml"), append(mustRead(t, filepath.Join(e.root, ".aw", "aw.toml")),
+		[]byte("\n[prices.\"claude-opus-5-5\"]\ninput = 5\noutput = 25\ncache_write = 10\ncache_read = 0.5\n")...), 0o644)
+	if out := e.run("", "usage"); !strings.Contains(out, "$0.36") {
+		t.Fatalf("priced: %s", out)
+	}
+}
+
+func mustRead(t *testing.T, p string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// V3: the TUI backend loads the same turns, incrementally.
+func TestTUIBackendTurns(t *testing.T) {
+	e := usageEnv(t)
+	b, err := newTUIBackend(e.deps("", &bytes.Buffer{}, &bytes.Buffer{}, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := b.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Turns) != 4 {
+		t.Fatalf("turns: %d", len(s.Turns))
+	}
+	read := b.usage.BytesRead
+	if s, _ = b.Load(); len(s.Turns) != 4 || b.usage.BytesRead != read {
+		t.Fatalf("second load: %d turns, %d more bytes", len(s.Turns), b.usage.BytesRead-read)
+	}
+}

@@ -217,3 +217,25 @@ func TestKeepWorkingSettings(t *testing.T) {
 		}
 	}
 }
+
+// C2 (D71): [prices] per model, USD per million tokens.
+func TestPrices(t *testing.T) {
+	c, err := Parse([]byte("[prices.\"claude-opus-5-5\"]\ninput = 5\noutput = 25\ncache_write = 6.25\ncache_read = 0.5\n"), personas(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := c.Prices["claude-opus-5-5"]; p.Input != 5 || p.Output != 25 || p.CacheWrite != 6.25 || p.CacheRead != 0.5 {
+		t.Fatalf("prices: %+v", c.Prices)
+	}
+	for _, bad := range []string{
+		"[prices.m]\ninput = -1\n",
+		"[prices.m]\ninputs = 1\n",
+	} {
+		if _, err := Parse([]byte(bad), personas(t)); err == nil {
+			t.Errorf("want an error for %q", bad)
+		}
+	}
+	if c, _ := Parse(nil, personas(t)); len(c.Prices) != 0 {
+		t.Errorf("no prices by default: %+v", c.Prices)
+	}
+}

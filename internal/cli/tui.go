@@ -18,6 +18,7 @@ import (
 	"agent-watch/internal/task"
 	"agent-watch/internal/tmux"
 	"agent-watch/internal/ui"
+	"agent-watch/internal/usage"
 	"agent-watch/internal/watch"
 	"agent-watch/internal/workspace"
 )
@@ -27,6 +28,7 @@ type tuiBackend struct {
 	d     Deps
 	p     *project
 	plans *plan.Scanner // kept, so its mtime cache spans refreshes (D64)
+	usage *usage.Reader // kept, so transcripts are read incrementally (D72)
 }
 
 // newTUIBackend loads the project once; the TUI then reads it through the backend.
@@ -35,7 +37,8 @@ func newTUIBackend(d Deps) (*tuiBackend, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &tuiBackend{d: d, p: p, plans: &plan.Scanner{Root: p.Root, Exclude: p.Config.Settings.PlansExclude, Now: d.Now}}, nil
+	return &tuiBackend{d: d, p: p, plans: &plan.Scanner{Root: p.Root, Exclude: p.Config.Settings.PlansExclude, Now: d.Now},
+		usage: &usage.Reader{Prices: p.Config.Prices}}, nil
 }
 
 // boxes are the mailboxes the TUI lists: every agent's and the human's.
@@ -59,6 +62,13 @@ func (b *tuiBackend) Load() (ui.Snapshot, error) {
 	}
 	s.Tasks = tasks
 	if s.Plans, err = b.plans.Scan(); err != nil {
+		return s, err
+	}
+	srcs, err := p.usageSources(b.d.claudeHome())
+	if err != nil {
+		return s, err
+	}
+	if s.Turns, err = b.usage.Read(srcs); err != nil {
 		return s, err
 	}
 	sts, err := p.Manager.Status()

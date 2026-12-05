@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"agent-watch/internal/task"
+	"agent-watch/internal/usage"
 )
 
 type row struct {
@@ -44,7 +45,8 @@ type resource struct {
 	rows        func(a *App, scope string) []row
 	bindings    []binding // enter is bindings[0] when its key is "enter"
 	sorts       []sortKey
-	tail        bool // follow the last row, like kubectl get -w (D43)
+	tail        bool  // follow the last row, like kubectl get -w (D43)
+	optional    []int // columns dropped, in this order, before any is cut when space runs out (D74)
 }
 
 // tableView is the one generic table: filtering, cursor and scrolling for any resource.
@@ -225,12 +227,23 @@ func (v *tableView) body(a *App, w, h int) []string {
 		}
 	}
 	const gap = 2
+	drop := make([]bool, n)
 	total := func() int {
-		t := gap * (n - 1)
-		for _, x := range widths {
-			t += x
+		t := -gap
+		for i, x := range widths {
+			if !drop[i] {
+				t += x + gap
+			}
 		}
 		return t
+	}
+	for _, i := range v.res.optional {
+		if total() <= w {
+			break
+		}
+		if v.sortBy == nil || v.sortBy.col != i {
+			drop[i] = true
+		}
 	}
 	for total() > w && widths[v.res.wide] > 12 {
 		widths[v.res.wide]--
@@ -238,7 +251,7 @@ func (v *tableView) body(a *App, w, h int) []string {
 	for total() > w {
 		widest := 0
 		for i := range widths {
-			if widths[i] > widths[widest] {
+			if !drop[i] && (drop[widest] || widths[i] > widths[widest]) {
 				widest = i
 			}
 		}
@@ -249,10 +262,15 @@ func (v *tableView) body(a *App, w, h int) []string {
 	}
 	line := func(cells []string) string {
 		var b strings.Builder
+		first := true
 		for i := range widths {
-			if i > 0 {
+			if drop[i] {
+				continue
+			}
+			if !first {
 				b.WriteString(strings.Repeat(" ", gap))
 			}
+			first = false
 			c := ""
 			if i < len(cells) {
 				c = cells[i]
@@ -376,11 +394,15 @@ func logRows(a *App, _ string) []row {
 func init() {
 	agentsRes = &resource{
 		name: "Agents", crumb: "agents",
-		cols: []string{"NAME", "PERSONA", "STATE", "STATUS", "TASK", "RUNTIME", "MODEL", "UNREAD", "ACTIVE"},
-		wide: 0,
+		cols:     []string{"NAME", "PERSONA", "STATE", "STATUS", "TASK", "RUNTIME", "MODEL", "UNREAD", "TOKENS", "COST", "ACTIVE"},
+		wide:     0,
+		optional: []int{9, 8}, // COST, then TOKENS
 		rows: func(a *App, _ string) []row {
 			var out []row
+			today := a.usageToday()
 			for _, ag := range a.snap.Agents {
+				u := today[ag.Name]
+				ag.Tokens, ag.Cost, ag.CostKnown = u.Tokens(), u.Cost, u.Turns == 0 || u.CostKnown
 				state := ag.State
 				if state == "exited" {
 					state = fmt.Sprintf("exited(%d)", ag.ExitStatus)
@@ -396,7 +418,7 @@ func init() {
 				}
 				out = append(out, row{key: ag.Name, style: st, bold: bold, data: ag, cells: []string{
 					ag.Name, dash(ag.Persona), state, status, dash(ag.Task), dash(ag.Runtime), dash(ag.Model),
-					strconv.Itoa(ag.Unread), active}})
+					strconv.Itoa(ag.Unread), usage.Human(ag.Tokens), usage.Money(ag.Cost, ag.CostKnown), active}})
 			}
 			return out
 		},
@@ -428,7 +450,8 @@ func init() {
 			{"N", "name", 0, byCell(0)},
 			{"S", "status", 3, byCell(3)},
 			{"U", "unread", 7, func(x, y row) bool { return x.data.(AgentRow).Unread < y.data.(AgentRow).Unread }},
-			{"A", "activity", 8, func(x, y row) bool { return x.data.(AgentRow).Activity.Before(y.data.(AgentRow).Activity) }},
+			{"T", "tokens", 8, func(x, y row) bool { return x.data.(AgentRow).Tokens < y.data.(AgentRow).Tokens }},
+			{"A", "activity", 10, func(x, y row) bool { return x.data.(AgentRow).Activity.Before(y.data.(AgentRow).Activity) }},
 		},
 	}
 	tasksRes = &resource{

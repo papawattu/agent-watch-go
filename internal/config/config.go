@@ -14,6 +14,7 @@ import (
 	"agent-watch/internal/mail"
 	"agent-watch/internal/names"
 	"agent-watch/internal/persona"
+	"agent-watch/internal/usage"
 )
 
 type Settings struct {
@@ -62,7 +63,8 @@ type Agent struct {
 
 type Config struct {
 	Settings Settings
-	Agents   []Agent // sorted by name
+	Agents   []Agent                // sorted by name
+	Prices   map[string]usage.Price // per model, USD per million tokens (D71)
 }
 
 type agentSpec struct {
@@ -74,9 +76,10 @@ type agentSpec struct {
 }
 
 type file struct {
-	Settings Settings       `toml:"settings"`
-	Team     map[string]int `toml:"team"`
-	Agent    []agentSpec    `toml:"agent"`
+	Settings Settings               `toml:"settings"`
+	Team     map[string]int         `toml:"team"`
+	Agent    []agentSpec            `toml:"agent"`
+	Prices   map[string]usage.Price `toml:"prices"`
 }
 
 // Load reads and parses an aw.toml file.
@@ -108,6 +111,11 @@ func Parse(data []byte, personas map[string]*persona.Persona) (*Config, error) {
 	}
 	if m := f.Settings.MaxReminders; m != nil && *m < 0 {
 		return nil, fmt.Errorf("settings: max_reminders must be >= 0, got %d", *m)
+	}
+	for model, p := range f.Prices {
+		if p.Input < 0 || p.Output < 0 || p.CacheWrite < 0 || p.CacheRead < 0 {
+			return nil, fmt.Errorf("prices: %s has a negative price", model)
+		}
 	}
 	applyDefaults(&f.Settings)
 
@@ -174,7 +182,7 @@ func Parse(data []byte, personas map[string]*persona.Persona) (*Config, error) {
 		a.Cmd = s.Cmd
 	}
 
-	c := &Config{Settings: f.Settings}
+	c := &Config{Settings: f.Settings, Prices: f.Prices}
 	for _, a := range agents {
 		c.Agents = append(c.Agents, *a)
 	}

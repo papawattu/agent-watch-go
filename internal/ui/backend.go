@@ -8,6 +8,7 @@ import (
 
 	"agent-watch/internal/plan"
 	"agent-watch/internal/task"
+	"agent-watch/internal/usage"
 )
 
 // AgentRow is one agent as the agents view shows it.
@@ -22,6 +23,10 @@ type AgentRow struct {
 	Unread        int
 	ExitStatus    int
 	Activity      time.Time
+	// Tokens, Cost and CostKnown are today's usage; the agents view fills them from Snapshot.Turns.
+	Tokens    int64
+	Cost      float64
+	CostKnown bool
 }
 
 // MailRow is one message in one mailbox.
@@ -41,6 +46,7 @@ type Snapshot struct {
 	Mail      []MailRow
 	WatcherUp bool
 	Plans     []*plan.Plan // plan and backlog documents (D64)
+	Turns     []usage.Turn // model turns of the sessions aw started (D70)
 }
 
 // Backend is the TUI's only way to read or change anything.

@@ -29,6 +29,11 @@ aw plan list         # plans found in the project (PLAN*.md and anything with sl
 aw plan task PLAN-BETA B1   # a task from a slice, linked by --spec docs/PLAN-BETA.md#b1 (task.manage)
 aw backlog --kind decision  # deferred, decision, risk, limitation items across every plan
                      #   (skip files with [settings] plans_exclude = ["docs/REVIEW-*"])
+aw usage             # tokens, cost, tool calls and errors per agent (--by model, --since today|hour|7d|24h,
+                     #   --json), read from the transcripts of the sessions aw started; TUI: TOKENS/COST on
+                     #   :agents (T sorts), today's total on the bottom line, :usage (1-4 period, m by model,
+                     #   enter for turns). Claude cost needs [prices."<model>"] input/output/cache_write/
+                     #   cache_read (USD per million tokens) in aw.toml; aw ships none, so unpriced shows -
 aw merge T-1         # devops: merge an approved task (conflicts go back to the builder)
 aw check             # files agents changed outside their persona's writes
 aw watch --once       # one watcher pass: restart crashed agents, start new sessions with a kickoff line,

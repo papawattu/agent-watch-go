@@ -293,7 +293,8 @@ func (m *Manager) prepare(a *config.Agent, ws string) (runtime.Launch, Effective
 		SettingsFile: filepath.Join(m.Home, "state", a.Name+".settings.json"),
 		AwBin:        m.AwBin,
 		MCP:          servers, Allow: a.Persona.Tools.Allow, Deny: a.Persona.Tools.Deny, PiHome: m.PiHome,
-		Skill: skillFiles,
+		Skill:     skillFiles,
+		SessionID: session.ID, SessionDir: m.SessionDir(a.Name),
 	})
 	if err != nil {
 		return fail(err)
@@ -331,6 +332,9 @@ func (m *Manager) prepare(a *config.Agent, ws string) (runtime.Launch, Effective
 		return fail(err)
 	}
 	if err := writeFile(m.sessionFile(a.Name), record); err != nil {
+		return fail(err)
+	}
+	if err := m.logSession(a.Name, SessionRecord{ID: session.ID, Runtime: eff.Runtime, Model: eff.Model, Started: time.Now().UTC()}); err != nil {
 		return fail(err)
 	}
 	env := map[string]string{"AW_AGENT": a.Name, "AW_PERSONA": a.Persona.Name, "AW_HOME": m.Home}
@@ -595,6 +599,73 @@ type Session struct {
 	Restart string `json:"restart,omitempty"` // any later start
 }
 
+// SessionRecord is one start of an agent, as logged in state/<agent>.sessions.jsonl (D69).
+type SessionRecord struct {
+	ID      string    `json:"id"`
+	Runtime string    `json:"runtime"`
+	Model   string    `json:"model,omitempty"`
+	Started time.Time `json:"started"`
+}
+
+// Sessions lists every start of the agent, oldest first.
+func (m *Manager) Sessions(name string) ([]SessionRecord, error) {
+	raw, err := os.ReadFile(m.sessionsLog(name))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []SessionRecord
+	for _, l := range strings.Split(string(raw), "\n") {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		var r SessionRecord
+		if json.Unmarshal([]byte(l), &r) == nil {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (m *Manager) sessionsLog(name string) string {
+	return filepath.Join(m.Home, "state", name+".sessions.jsonl")
+}
+
+// SessionDir is where a pi agent keeps its transcripts (D69).
+func (m *Manager) SessionDir(name string) string {
+	return filepath.Join(m.Home, "state", name+".sessions")
+}
+
+func (m *Manager) logSession(name string, r SessionRecord) error {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(m.sessionsLog(name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(append(b, '\n')); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// newUUID is a random (version 4) UUID.
+func newUUID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	h := hex.EncodeToString(b)
+	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:], nil
+}
+
 // Session returns the agent's current session, or the zero Session if it never started.
 func (m *Manager) Session(name string) (Session, error) {
 	var s Session
@@ -617,11 +688,11 @@ func (m *Manager) sessionFile(name string) string {
 
 // newSession renders the kickoff and restart lines for one start (D46, D49).
 func (m *Manager) newSession(a *config.Agent, vars persona.Vars, promptFile string) (Session, error) {
-	id := make([]byte, 8)
-	if _, err := rand.Read(id); err != nil {
+	id, err := newUUID()
+	if err != nil {
 		return Session{}, err
 	}
-	s := Session{ID: hex.EncodeToString(id)}
+	s := Session{ID: id}
 	p := a.Persona
 	if p.Kickoff != nil && *p.Kickoff == "" {
 		return s, nil
