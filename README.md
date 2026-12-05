@@ -15,6 +15,8 @@ aw tui                # k9s-style UI: :agents :tasks :mail :inbox :threads :log 
                       #   shift-letter sorts (see ?), ctrl-r refresh, text views: / search, n/N next/prev, w wrap
                       # views: :agents :tasks :personas :team :groups :nudges :mail :inbox :threads :log
                       #   :plans :backlog :usage; space marks agents for bulk r/ctrl-d/m
+                      #   0-9 scope :mail/:agents/:tasks (1 human, 2-9 [ui] favorites); e edits
+                      #   skin: .aw/skin.yaml or ~/.config/aw/skin.yaml (status.busy: "#00ff00", ...)
 aw who                # agents, state, hook status, runtime/model/MCP/tools, unread mail
 aw attach builder-1   # watch or steer an agent (C-b d to detach)
 aw peek builder-1     # print the last lines of its screen

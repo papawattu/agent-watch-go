@@ -17,6 +17,10 @@ type Options struct {
 	Now     func() time.Time
 	Refresh time.Duration // 0: no automatic refresh (tests send tickMsg themselves)
 	Version string
+	// [ui] in aw.toml (D86).
+	DefaultView                    string   // a : command; "" = agents
+	Favorites                      []string // agents for the number keys 2-9 (D87)
+	Headless, Logoless, Crumbsless bool
 }
 
 // view is one screen on the stack: a table or a text view.
@@ -82,6 +86,12 @@ type loadedMsg struct {
 
 type attachedMsg struct{ err error }
 
+// editedMsg comes back when the editor exits (D88).
+type editedMsg struct {
+	what string
+	err  error
+}
+
 // actionMsg reports a finished prompt, kill or restart.
 type actionMsg struct {
 	done string
@@ -99,6 +109,9 @@ func New(b Backend, o Options) *App {
 	}
 	a := &App{b: b, opts: o, w: 80, h: 24}
 	a.stack = []view{newTable(agentsRes, "", "")}
+	if o.DefaultView != "" && o.DefaultView != "agents" && ValidView(o.DefaultView) {
+		a.run(o.DefaultView) // D86
+	}
 	return a
 }
 
@@ -178,6 +191,16 @@ func (a *App) attach(agent string) tea.Cmd {
 	return tea.ExecProcess(c, func(err error) tea.Msg { return attachedMsg{err} })
 }
 
+// edit runs the editor on a persona or the config and reloads after (D88).
+func (a *App) edit(kind, name, what string) tea.Cmd {
+	c, err := a.b.Edit(kind, name)
+	if err != nil {
+		a.flashError(err.Error())
+		return nil
+	}
+	return tea.ExecProcess(c, func(err error) tea.Msg { return editedMsg{what: what, err: err} })
+}
+
 func (a *App) startPrompt(p prompt) {
 	a.mode, a.prompt, a.input = prompting, p, nil
 }
@@ -236,6 +259,13 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case attachedMsg:
 		if m.err != nil {
 			a.flashError("attach: " + m.err.Error())
+		}
+		return a, a.load()
+	case editedMsg:
+		if m.err != nil {
+			a.flashError("edit: " + m.err.Error())
+		} else {
+			a.setFlash("edited "+m.what+": restart the agents it affects (r) to apply", false)
 		}
 		return a, a.load()
 	case tea.KeyMsg:
@@ -455,11 +485,14 @@ func (a *App) run(line string) tea.Cmd {
 
 const headerLines = 4
 
-func (a *App) showHeader() bool { return a.h >= 10 }
+func (a *App) showHeader() bool { return a.h >= 10 && !a.opts.Headless }
 
 // bodyHeight is the number of content lines inside the box.
 func (a *App) bodyHeight() int {
-	h := a.h - 1 - 2 // crumbs line, box borders
+	h := a.h - 2 // box borders
+	if !a.opts.Crumbsless {
+		h-- // the crumbs line
+	}
 	if a.showHeader() {
 		h -= headerLines
 	}
@@ -491,7 +524,11 @@ func (a *App) View() string {
 		lines = append(lines, clip(" "+titleStyle.Render(a.prompt.label)+" "+string(a.input)+"█", a.w))
 	}
 	lines = append(lines, a.box()...)
-	lines = append(lines, a.footer())
+	if !a.opts.Crumbsless {
+		lines = append(lines, a.footer())
+	} else if f := a.footer(); a.flash != "" && a.now().Sub(a.flashAt) < flashFor {
+		lines = append(lines, f) // without crumbs, the line still carries a flash
+	}
 	for len(lines) < a.h {
 		lines = append(lines, "")
 	}
@@ -531,7 +568,7 @@ func (a *App) header() []string {
 	logo := []string{"┌─┐┬ ┬", "├─┤│││", "┴ ┴└┴┘", dash(a.opts.Version)}
 	const leftW, logoW = 30, 9
 	hintsW := a.w - leftW - logoW
-	showLogo := hintsW >= 20
+	showLogo := hintsW >= 20 && !a.opts.Logoless
 	if !showLogo {
 		hintsW = a.w - leftW
 	}

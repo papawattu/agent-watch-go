@@ -45,9 +45,12 @@ type resource struct {
 	rows        func(a *App, scope string) []row
 	bindings    []binding // enter is bindings[0] when its key is "enter"
 	sorts       []sortKey
-	tail        bool  // follow the last row, like kubectl get -w (D43)
-	optional    []int // columns dropped, in this order, before any is cut when space runs out (D74)
-	markable    bool  // space marks rows for bulk actions (D84)
+	tail        bool            // follow the last row, like kubectl get -w (D43)
+	optional    []int           // columns dropped, in this order, before any is cut when space runs out (D74)
+	markable    bool            // space marks rows for bulk actions (D84)
+	noRow       map[string]bool // binding keys that work on an empty table too (the row is zero)
+	// scope applies number key n (0 all, 1 human, 2-9 favourites) to the view (D87); nil = none.
+	scope func(a *App, v *tableView, n int, who string) bool
 }
 
 // tableView is the one generic table: filtering, cursor and scrolling for any resource.
@@ -202,11 +205,15 @@ func (v *tableView) handle(a *App, k tea.KeyMsg) (tea.Cmd, bool) {
 		for _, b := range v.res.bindings {
 			if b.key == k.String() && b.run != nil {
 				r, ok := v.current()
-				if !ok {
+				if !ok && !v.res.noRow[b.key] {
 					return nil, true
 				}
 				return b.run(a, v, r), true
 			}
+		}
+		if ks := k.String(); len(ks) == 1 && ks[0] >= '0' && ks[0] <= '9' && v.res.scope != nil {
+			a.numberScope(v, int(ks[0]-'0'))
+			return nil, true
 		}
 		for i := range v.res.sorts {
 			if sk := &v.res.sorts[i]; sk.key == k.String() {
@@ -223,6 +230,44 @@ func (v *tableView) handle(a *App, k tea.KeyMsg) (tea.Cmd, bool) {
 }
 
 func (v *tableView) refresh(a *App) tea.Cmd { return nil }
+
+// numberScope handles 0-9 on a scoped view (D87).
+func (a *App) numberScope(v *tableView, n int) {
+	who := ""
+	switch {
+	case n == 1:
+		who = "human"
+	case n >= 2:
+		if n-2 >= len(a.opts.Favorites) {
+			a.flashError(fmt.Sprintf("no favourite %d ([ui] favorites in aw.toml)", n))
+			return
+		}
+		who = a.opts.Favorites[n-2]
+	}
+	if !v.res.scope(a, v, n, who) {
+		a.flashError(fmt.Sprintf("%d is the human's mailbox; it scopes :mail only", n))
+		return
+	}
+	v.recompute(a)
+}
+
+// filterScope filters a view to rows naming who (0 clears); the human has no rows.
+func filterScope(anchored bool) func(a *App, v *tableView, n int, who string) bool {
+	return func(a *App, v *tableView, n int, who string) bool {
+		switch who {
+		case "":
+			v.filter = ""
+		case "human":
+			return false
+		default:
+			v.filter = `\b` + regexp.QuoteMeta(who) + `\b`
+			if anchored {
+				v.filter = "^(?:✓ )?" + regexp.QuoteMeta(who) + " "
+			}
+		}
+		return true
+	}
+}
 
 // targets are the marked rows' keys still shown, sorted, or else the cursor row's (D84).
 func (v *tableView) targets(r row) []string {
@@ -461,6 +506,7 @@ func init() {
 		wide:     0,
 		optional: []int{12, 11, 9, 8}, // AGE, RESTARTS, COST, then TOKENS
 		markable: true,
+		scope:    filterScope(true),
 		rows: func(a *App, _ string) []row {
 			var out []row
 			today, burning := a.usageToday(), a.burning()
@@ -517,6 +563,7 @@ func init() {
 				return nil
 			}},
 			{hint{"space", "Mark"}, nil},
+			{hint{"e", "Edit aw.toml"}, func(a *App, _ *tableView, _ row) tea.Cmd { return a.edit("config", "", "aw.toml") }},
 			{hint{"d", "Describe"}, func(a *App, _ *tableView, r row) tea.Cmd { return a.push(newDescribe("agent", r.key)) }},
 			{hint{"t", "Tasks"}, func(a *App, _ *tableView, r row) tea.Cmd {
 				return a.push(newTable(tasksRes, "", regexp.QuoteMeta(r.key)))
@@ -535,6 +582,7 @@ func init() {
 		cols:     []string{"ID", "TITLE", "STATE", "OWNER", "REVIEWER", "BRANCH", "AGE", "TOKENS"},
 		wide:     1,
 		optional: []int{7},
+		scope:    filterScope(false),
 		rows: func(a *App, _ string) []row {
 			var out []row
 			tokens := a.taskTokens()
@@ -602,6 +650,10 @@ func init() {
 		name: "Mail", crumb: "mail",
 		cols: []string{"MAILBOX", "FROM", "SUBJECT", "KIND", "TASK", "FLAGS", "AGE"},
 		wide: 2,
+		scope: func(a *App, v *tableView, _ int, who string) bool {
+			v.scope = who // "" = every mailbox
+			return true
+		},
 		rows: func(a *App, scope string) []row {
 			ms := make([]MailRow, 0, len(a.snap.Mail))
 			for _, m := range a.snap.Mail {

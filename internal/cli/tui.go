@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"agent-watch/internal/persona"
 	"bytes"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -382,7 +384,21 @@ func tuiCmd(d Deps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			m := ui.New(b, ui.Options{Now: d.Now, Refresh: time.Second, Version: Version})
+			u := b.p.Config.UI
+			if u.DefaultView != "" && !ui.ValidView(u.DefaultView) {
+				return fmt.Errorf("[ui] default_view: %q is not a view", u.DefaultView)
+			}
+			userConfig := d.Getenv("XDG_CONFIG_HOME")
+			if userConfig == "" && d.Getenv("HOME") != "" {
+				userConfig = filepath.Join(d.Getenv("HOME"), ".config")
+			}
+			skin, err := ui.LoadSkin(b.p.Home, userConfig)
+			if err != nil {
+				return err
+			}
+			defer ui.ApplySkin(skin)()
+			m := ui.New(b, ui.Options{Now: d.Now, Refresh: time.Duration(u.RefreshMS) * time.Millisecond, Version: Version,
+				DefaultView: u.DefaultView, Favorites: u.Favorites, Headless: u.Headless, Logoless: u.Logoless, Crumbsless: u.Crumbsless})
 			if d.RunTUI != nil {
 				return d.RunTUI(m)
 			}
@@ -475,4 +491,61 @@ func (b *tuiBackend) nudgeRows() ([]ui.NudgeRow, error) {
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// Edit returns the user's editor on a persona's file or aw.toml (D88). A built-in persona is
+// first copied, unchanged, to .aw/personas/<name>.md; an existing file is never overwritten.
+func (b *tuiBackend) Edit(kind, name string) (*exec.Cmd, error) {
+	p := b.p
+	var path string
+	switch kind {
+	case "config":
+		path = filepath.Join(p.Home, configFile)
+	case "persona":
+		if p.Personas[name] == nil {
+			return nil, fmt.Errorf("no persona %q", name)
+		}
+		var err error
+		if path, err = personaFile(p.Home, name); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("can't edit %q", kind)
+	}
+	editor := b.d.Getenv("VISUAL")
+	if editor == "" {
+		editor = b.d.Getenv("EDITOR")
+	}
+	if editor == "" {
+		editor = "vi"
+	}
+	argv := append(strings.Fields(editor), path)
+	return exec.Command(argv[0], argv[1:]...), nil
+}
+
+// personaFile finds the project's file for a persona, copying the built-in there if it has none.
+func personaFile(home, name string) (string, error) {
+	dir := filepath.Join(home, "personas")
+	files, _ := filepath.Glob(filepath.Join(dir, "*.md"))
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			return "", err
+		}
+		if ps, err := persona.Parse(raw); err == nil && ps.Name == name {
+			return f, nil
+		}
+	}
+	raw, err := fs.ReadFile(persona.BuiltinFiles(), name+".md")
+	if err != nil {
+		return "", fmt.Errorf("persona %s has no file to edit", name)
+	}
+	path := filepath.Join(dir, name+".md")
+	if _, err := os.Stat(path); err == nil {
+		return "", fmt.Errorf("%s exists but doesn't define persona %s", path, name)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	return path, os.WriteFile(path, raw, 0o644)
 }

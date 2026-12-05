@@ -65,7 +65,18 @@ type Agent struct {
 	Cmd     string // optional override of the runtime command
 }
 
+// UI is [ui] in aw.toml: how aw tui looks and starts (D86).
+type UI struct {
+	RefreshMS   int      `toml:"refresh_ms"`   // default 1000, at least 100
+	DefaultView string   `toml:"default_view"` // a : command; checked by aw tui
+	Favorites   []string `toml:"favorites"`    // agents for the number keys 2-9
+	Headless    bool     `toml:"headless"`
+	Logoless    bool     `toml:"logoless"`
+	Crumbsless  bool     `toml:"crumbsless"`
+}
+
 type Config struct {
+	UI       UI
 	Settings Settings
 	Agents   []Agent                // sorted by name
 	Prices   map[string]usage.Price // per model, USD per million tokens (D71)
@@ -84,6 +95,7 @@ type file struct {
 	Team     map[string]int         `toml:"team"`
 	Agent    []agentSpec            `toml:"agent"`
 	Prices   map[string]usage.Price `toml:"prices"`
+	UI       UI                     `toml:"ui"`
 }
 
 // Load reads and parses an aw.toml file.
@@ -125,6 +137,12 @@ func Parse(data []byte, personas map[string]*persona.Persona) (*Config, error) {
 		}
 	}
 	applyDefaults(&f.Settings)
+	if f.UI.RefreshMS == 0 {
+		f.UI.RefreshMS = 1000
+	}
+	if f.UI.RefreshMS < 100 {
+		return nil, fmt.Errorf("ui: refresh_ms must be at least 100, got %d", f.UI.RefreshMS)
+	}
 
 	agents := map[string]*Agent{}
 	newAgent := func(name, personaName string) (*Agent, error) {
@@ -189,9 +207,14 @@ func Parse(data []byte, personas map[string]*persona.Persona) (*Config, error) {
 		a.Cmd = s.Cmd
 	}
 
-	c := &Config{Settings: f.Settings, Prices: f.Prices}
+	c := &Config{Settings: f.Settings, Prices: f.Prices, UI: f.UI}
 	for _, a := range agents {
 		c.Agents = append(c.Agents, *a)
+	}
+	for _, fav := range f.UI.Favorites {
+		if agents[fav] == nil {
+			return nil, fmt.Errorf("ui: favorites: %q is not an agent", fav)
+		}
 	}
 	sort.Slice(c.Agents, func(i, j int) bool { return c.Agents[i].Name < c.Agents[j].Name })
 	return c, nil

@@ -2078,3 +2078,104 @@ PLAN §7.2–7.3. Skins, `[ui]`, number-key scopes and `e` are cycle 19.
 - **`:team` can't request a scale-up yet** (spec 4e, Q5).
 - **Groups are `@team` and the persona groups.** aw.toml has no custom groups yet.
 - **Marking is only on `:agents`.** Bulk mail actions (mark read, delete) on `:mail` would use the same `targets`.
+
+---
+
+## Cycle 19: TUI v2b (part 2): skins, [ui], number-key scopes, `e` edit
+
+PLAN §7.3 and §7.4.
+
+### Decisions made while planning
+- **D85 Skins:**
+  - A flat YAML map from k9s-like keys to colours (0–255 or `#rrggbb`). The keys:
+    - `body`, `frame.border`, `frame.title`, `frame.crumbs`, `views.table.header`;
+    - `key`, `label`, `logo`, `dialog`, `flash.ok`, `flash.error`;
+    - `status.idle|busy|waiting|error|stopped`.
+  - `.aw/skin.yaml` wins over `$XDG_CONFIG_HOME/aw/skin.yaml` (or `~/.config/aw/skin.yaml`). A partial skin overrides only its keys.
+  - An unknown key or a bad colour stops `aw tui` with the file and key named.
+  - `ui.ApplySkin` sets the package styles and returns a restore function (for tests).
+- **D86 `[ui]` in aw.toml:**
+  - `refresh_ms` (default 1000, minimum 100)
+  - `default_view` (a `:` command; an unknown one stops `aw tui`)
+  - `favorites` (agent names; unknown ones are an error)
+  - `headless`, `logoless`, `crumbsless`
+- **D87 Number keys** on `:mail`, `:agents` and `:tasks`:
+  - `0` clears the scope;
+  - `1` is the human (`:mail` scope `human`; elsewhere it says so);
+  - `2`–`9` are the favourites in order: `:mail` scope that mailbox, `:agents` filter to that agent, `:tasks` filter to rows naming it.
+  - A key a view binds itself (`:usage` 1–4) wins. A number with no favourite says so.
+- **D88 `e` edits:**
+  - On `:personas`, the persona's file. A built-in is first copied, unchanged, to `.aw/personas/<name>.md`; an existing file is never overwritten.
+  - On `:agents`, `aw.toml`.
+  - The editor is `$VISUAL`, then `$EDITOR`, then `vi`. It runs as attach does (the TUI suspends).
+  - Afterwards the flash says to restart the affected agents.
+
+### Plan
+- **K1:**
+  - `ParseSkin` reads the keys.
+  - An unknown key, or a colour of `300` or `#12`, is an error naming it.
+  - `ApplySkin` changes `styles["busy"]` and `crumbStyle`, and restore puts them back.
+- **K2 `LoadSkin(projectHome, userConfig)`:** the project's wins over the user's, neither gives the defaults, and a broken file is an error naming its path.
+- **K3 Options:**
+  - `Headless` drops the header (no `Project:`), `Logoless` drops the logo, and `Crumbsless` drops the crumbs line (no `<agents>`). The body grows by the lines saved.
+  - `DefaultView: "tasks"` opens on Tasks.
+  - `ValidView`.
+- **K4 Numbers (favourites reviewer and builder-2):**
+  - `:mail` with `1` gives `Mail(human)`, `2` gives `Mail(reviewer)`, `0` gives `Mail(all)`.
+  - `:agents` with `3` shows only builder-2, and `0` shows all.
+  - `9` flashes `no favourite 9`.
+  - `:usage` with `1` still picks the hour.
+- **K5 `e`:**
+  - On `:personas` it calls `Edit("persona", "builder")` and execs. After it returns, a reload and a flash naming the restart.
+  - On `:agents` it calls `Edit("config", "")`.
+  - An Edit error flashes and execs nothing.
+- **C1 `[ui]` parse and validation:** refresh_ms below 100 and an unknown favourite are errors.
+- **C2 backend `Edit`:**
+  - The persona built-in is copied byte for byte and the argv is `[$EDITOR, path]`.
+  - A second edit doesn't overwrite a changed file.
+  - The config edit opens `.aw/aw.toml`.
+  - `VISUAL` wins over `EDITOR`, which wins over `vi`.
+- **C3 `aw tui`:**
+  - A bad `.aw/skin.yaml` is an error naming it.
+  - `[ui] default_view = "nope"` is an error.
+  - `[ui] default_view = "tasks"` gives a model whose first view is Tasks.
+- **Existing tests touched (rule 38):** `ui.New` callers (Options grows, fields are optional), `TestFrameGolden` (the default options must render the same), and the CLI tui tests that capture the model.
+
+### Red
+- **K1–K5:** 5 failures, all on assertions (the stubs returned nothing).
+- **C1:** red on its assertion.
+- **C2 and C3** were written in the same step as `Edit` and the `aw tui` wiring. Mutations stand in for their red (below).
+- **C2's first failure was the test's own mistake:** it set `EDITOR` after the backend had copied the environment.
+
+### Green
+- **Skins:**
+  - `skin.go`: `ParseSkin` (rejects unknown keys and colours that aren't 0–255 or `#rrggbb`).
+  - `LoadSkin`: the project's skin wins over the user's.
+  - `ApplySkin` returns a restore function.
+  - `ValidView`, and `App.Current`.
+- **Options:**
+  - Options gain DefaultView, Favorites, Headless, Logoless and Crumbsless.
+  - When crumbsless, the bottom line appears only while a flash is showing.
+- **Number keys:**
+  - `resource.scope` handles the number keys: `:mail` sets the mailbox scope, `:agents` filters by anchored name, `:tasks` by a word match.
+  - `numberScope` flashes when a favourite is missing or the view has no human rows.
+- **`e` edits:** `e` on `:agents` edits aw.toml and on `:personas` edits the persona. `editedMsg` reloads and reminds you to restart.
+- **Found by K4:** `:usage` ignored `1`–`4`, `m` and `w` when it had no rows, because every binding needed a cursor row. Fixed with `resource.noRow`, a set of binding keys that work on an empty table. A `binding` field would have broken every positional literal.
+- **Config:** `[ui]` in config (refresh_ms ≥ 100, default 1000; favourites must be agents).
+- **`aw tui`:** checks `default_view`, loads and applies the skin, and passes the `[ui]` options.
+- **Backend `Edit`:**
+  - The editor is `$VISUAL`, then `$EDITOR`, then `vi`. It's split into fields, so `code -w` works.
+  - `personaFile` finds the file that defines the persona, else copies the built-in.
+  - It refuses to overwrite a same-named file that defines another persona.
+- **Golden:** `agents.golden` was re-blessed for one new hint, `<e> Edit aw.toml`.
+
+### Mutation spot-checks
+- **Caught:** editor fallback, favourites validation, the crumbs height, the colour range, the overwrite guard, and the favourite bound.
+- **The overwrite guard and the favourite bound were missed at first:**
+  - no test had a persona file named for another persona;
+  - the test pressed `9` with 2 favourites, which an off-by-one also rejects. The test now presses `4`, the first number past the list.
+- **Not caught: the skin being applied in `aw tui`.** The restore runs on return, and test renders have no colour profile. This is a known gap, covered by K1 for the mechanism.
+
+### Retro
+- When testing a bound, use the first value past it, not a far one (`4`, not `9`): the far one passes off-by-one mutants. This is rule 45.
+- Adding a field to a struct that has positional literals spreads changes across files. Prefer a side map keyed by the existing identity.

@@ -100,6 +100,8 @@ type Backend interface {
 	// PlanTask makes a task from a plan's slice, as the human (D66). PlanFile is a plan's text.
 	PlanTask(plan, slice string) error
 	PlanFile(path string) (string, error)
+	// Edit returns the editor command for a persona (name) or the config (D88).
+	Edit(kind, name string) (*exec.Cmd, error)
 }
 
 // Outgoing is a new message from the human.

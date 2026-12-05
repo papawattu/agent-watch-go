@@ -126,6 +126,7 @@ func init() {
 			{hint{"m", "By model"}, toggleBy("model")},
 			{hint{"w", "By wake"}, toggleBy("wake")},
 		},
+		noRow: map[string]bool{"1": true, "2": true, "3": true, "4": true, "m": true, "w": true},
 		sorts: []sortKey{
 			{"T", "tokens", 1, func(x, y row) bool { return x.data.(usage.Row).Tokens() < y.data.(usage.Row).Tokens() }},
 			{"C", "cost", 5, func(x, y row) bool { return x.data.(usage.Row).Cost < y.data.(usage.Row).Cost }},

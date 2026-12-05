@@ -83,6 +83,9 @@ func init() {
 		},
 		bindings: []binding{
 			{hint{"enter", "Agents"}, func(a *App, _ *tableView, r row) tea.Cmd { return agentsOf(a, a.agentsWithPersona(r.key)) }},
+			{hint{"e", "Edit"}, func(a *App, _ *tableView, r row) tea.Cmd {
+				return a.edit("persona", r.key, "persona "+r.key)
+			}},
 		},
 	}
 	teamRes = &resource{

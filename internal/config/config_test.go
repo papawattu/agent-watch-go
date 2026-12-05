@@ -252,3 +252,23 @@ func TestBudgetSettings(t *testing.T) {
 		}
 	}
 }
+
+// C1 (cycle 19, D86)
+func TestUISettings(t *testing.T) {
+	c := parse(t, "[team]\norchestrator = 1\n[ui]\nrefresh_ms = 250\ndefault_view = \"tasks\"\nfavorites = [\"orchestrator\"]\nheadless = true\nlogoless = true\ncrumbsless = true\n")
+	u := c.UI
+	if u.RefreshMS != 250 || u.DefaultView != "tasks" || strings.Join(u.Favorites, ",") != "orchestrator" || !u.Headless || !u.Logoless || !u.Crumbsless {
+		t.Fatalf("ui: %+v", u)
+	}
+	if c := parse(t, "[team]\norchestrator = 1\n"); c.UI.RefreshMS != 1000 {
+		t.Fatalf("default refresh: %d", c.UI.RefreshMS)
+	}
+	for bad, mention := range map[string]string{
+		"[ui]\nrefresh_ms = 50\n":          "refresh_ms",
+		"[ui]\nfavorites = [\"nobody\"]\n": "nobody",
+	} {
+		if _, err := Parse([]byte("[team]\norchestrator = 1\n"+bad), personas(t)); err == nil || !strings.Contains(err.Error(), mention) {
+			t.Errorf("%q: want an error naming %q, got %v", bad, mention, err)
+		}
+	}
+}

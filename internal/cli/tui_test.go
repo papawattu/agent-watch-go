@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"agent-watch/internal/persona"
 	"agent-watch/internal/tmux"
 	"agent-watch/internal/ui"
 	"agent-watch/internal/usage"
@@ -292,4 +294,70 @@ func mailIDs(t *testing.T, e *env, box string) []string {
 		ids = append(ids, r["id"].(string))
 	}
 	return ids
+}
+
+// C2 (cycle 19, D88): Edit copies a built-in persona once and picks the editor.
+func TestTUIBackendEdit(t *testing.T) {
+	e := initialised(t)
+	b, err := newTUIBackend(e.deps("", &bytes.Buffer{}, &bytes.Buffer{}, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err := b.Edit("persona", "builder"); err != nil || filepath.Base(c.Args[0]) != "vi" || c.Args[len(c.Args)-1] != filepath.Join(e.root, ".aw", "personas", "builder.md") {
+		t.Fatalf("no editor set: %v %v", c, err)
+	}
+	path := filepath.Join(e.root, ".aw", "personas", "builder.md")
+	got, _ := os.ReadFile(path)
+	want, _ := fs.ReadFile(persona.BuiltinFiles(), "builder.md")
+	if len(want) == 0 || string(got) != string(want) {
+		t.Fatalf("the built-in is copied byte for byte (%d vs %d bytes)", len(got), len(want))
+	}
+	os.WriteFile(path, append(got, []byte("\nmine\n")...), 0o644)
+	e.vars["EDITOR"] = "nano"
+	b, _ = newTUIBackend(e.deps("", &bytes.Buffer{}, &bytes.Buffer{}, ""))
+	if c, _ := b.Edit("persona", "builder"); c == nil || c.Args[0] != "nano" {
+		t.Fatalf("EDITOR: %v", c)
+	}
+	if again, _ := os.ReadFile(path); !strings.HasSuffix(string(again), "mine\n") {
+		t.Fatal("a second edit overwrote the changed file")
+	}
+	e.vars["VISUAL"] = "code -w"
+	b, _ = newTUIBackend(e.deps("", &bytes.Buffer{}, &bytes.Buffer{}, ""))
+	c, err := b.Edit("config", "")
+	if err != nil || strings.Join(c.Args, " ") != "code -w "+filepath.Join(e.root, ".aw", "aw.toml") {
+		t.Fatalf("config with VISUAL: %v %v", c, err)
+	}
+	rev, _ := fs.ReadFile(persona.BuiltinFiles(), "reviewer.md")
+	os.WriteFile(filepath.Join(e.root, ".aw", "personas", "qa.md"), rev, 0o644) // defines reviewer, not qa
+	b, _ = newTUIBackend(e.deps("", &bytes.Buffer{}, &bytes.Buffer{}, ""))
+	if _, err := b.Edit("persona", "qa"); err == nil || !strings.Contains(err.Error(), "qa.md") {
+		t.Fatalf("a file named for another persona isn't overwritten: %v", err)
+	}
+	if after, _ := os.ReadFile(filepath.Join(e.root, ".aw", "personas", "qa.md")); string(after) != string(rev) {
+		t.Fatal("qa.md was overwritten")
+	}
+	if _, err := b.Edit("persona", "nobody"); err == nil {
+		t.Fatal("an unknown persona is an error")
+	}
+}
+
+// C3 (cycle 19, D85/D86): aw tui reads the skin and [ui].
+func TestTUISkinAndUI(t *testing.T) {
+	e := initialised(t)
+	cfg := filepath.Join(e.root, ".aw", "aw.toml")
+	orig, _ := os.ReadFile(cfg)
+	skin := filepath.Join(e.root, ".aw", "skin.yaml")
+	os.WriteFile(skin, []byte("bdy: \"1\"\n"), 0o644)
+	e.fails("", skin, "tui")
+	if len(e.tuis) != 0 {
+		t.Fatal("a broken skin started the TUI")
+	}
+	os.WriteFile(skin, []byte("body: \"1\"\n"), 0o644)
+	os.WriteFile(cfg, append(append([]byte{}, orig...), []byte("\n[ui]\ndefault_view = \"nope\"\n")...), 0o644)
+	e.fails("", "nope", "tui")
+	os.WriteFile(cfg, append(append([]byte{}, orig...), []byte("\n[ui]\ndefault_view = \"tasks\"\n")...), 0o644)
+	e.run("", "tui")
+	if len(e.tuis) != 1 || !strings.HasPrefix(e.tuis[0].(*ui.App).Current(), "Tasks") {
+		t.Fatalf("default view: %d models", len(e.tuis))
+	}
 }

@@ -147,6 +147,14 @@ func (f *fake) PlanFile(path string) (string, error) {
 	return "# " + path + "\nthe whole plan", nil
 }
 
+func (f *fake) Edit(kind, name string) (*exec.Cmd, error) {
+	f.calls = append(f.calls, "edit "+kind+" "+name)
+	if f.actErr != nil {
+		return nil, f.actErr
+	}
+	return exec.Command("true"), nil
+}
+
 func (f *fake) count(prefix string) int {
 	n := 0
 	for _, c := range f.calls {
