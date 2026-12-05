@@ -35,7 +35,8 @@ func TestNewSessionArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(r.calls[0], " ")
-	want := "-L aw-test new-session -d -s aw-qa -c /work -x 200 -y 50 -e A=1 -e B=2 claude --model x ; set-option -w -t aw-qa remain-on-exit on"
+	want := "-L aw-test start-server ; set-option -s extended-keys on ; set-option -s extended-keys-format csi-u ; " +
+		"new-session -d -s aw-qa -c /work -x 200 -y 50 -e A=1 -e B=2 claude --model x ; set-option -w -t aw-qa remain-on-exit on"
 	if got != want {
 		t.Fatalf("args:\n got %q\nwant %q", got, want)
 	}
@@ -158,6 +159,24 @@ func TestIntegrationEnvAndCapture(t *testing.T) {
 		out, _ := c.Capture("aw-qa", 50, false)
 		return strings.Contains(out, "agent=qa-from-env")
 	})
+}
+
+// T4b: pi wants csi-u extended keys. The private server sets them before the agent's program
+// starts, whatever ~/.tmux.conf says, so the program sees them from its first line.
+func TestIntegrationExtendedKeysCSIu(t *testing.T) {
+	c := realClient(t)
+	cmd := `sh -c 'echo "keys=$(tmux show -sv extended-keys) fmt=$(tmux show -sv extended-keys-format)"; sleep 30'`
+	if err := c.NewSession("aw-pi", t.TempDir(), nil, cmd); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "extended-keys report", func() bool {
+		out, _ := c.Capture("aw-pi", 50, false)
+		return strings.Contains(out, "keys=")
+	})
+	out, _ := c.Capture("aw-pi", 50, false)
+	if !strings.Contains(out, "keys=on fmt=csi-u") {
+		t.Fatalf("program saw:\n%s", out)
+	}
 }
 
 // T5

@@ -80,13 +80,18 @@ func (c *Client) run(args ...string) (string, error) {
 	return c.R.Run(append([]string{"-L", c.Socket}, args...)...)
 }
 
-// NewSession starts cmd (a shell command string) in a detached session. Dead panes are kept
+// NewSession starts cmd (a shell command string) in a detached session, with extended keys in
+// csi-u format on the server. Dead panes are kept
 // (remain-on-exit) so a crashed agent stays visible with its exit status.
 func (c *Client) NewSession(name, dir string, env map[string]string, cmd string) error {
 	if err := checkSession(name); err != nil {
 		return err
 	}
-	args := []string{"new-session", "-d", "-s", name, "-c", dir, "-x", "200", "-y", "50"}
+	// Extended keys in csi-u format, which pi needs, set on this private server before the program
+	// starts, so ~/.tmux.conf can't leave them off or in xterm format.
+	args := []string{"start-server", ";", "set-option", "-s", "extended-keys", "on", ";",
+		"set-option", "-s", "extended-keys-format", "csi-u", ";",
+		"new-session", "-d", "-s", name, "-c", dir, "-x", "200", "-y", "50"}
 	keys := make([]string, 0, len(env))
 	for k := range env {
 		keys = append(keys, k)
