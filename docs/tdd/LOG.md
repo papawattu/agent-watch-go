@@ -2004,3 +2004,77 @@ Spec: [token-observability](../specs/token-observability.md) §2 (wake reason), 
 - **Burning uses the 10-minute rate,** so a single huge turn can trigger it if it lasts past `burn_for`.
 - **The watcher's usage feed re-reads the wake log and tasks every tick** (transcripts are incremental).
 - **Sub-agent tokens:** pi's subagent extension runs `--no-session`, so its sub-agents are invisible to aw. Spec 4e covers this.
+
+---
+
+## Cycle 18: TUI v2b (part 1): personas, team, groups, nudges, restarts, marking
+
+PLAN §7.2–7.3. Skins, `[ui]`, number-key scopes and `e` are cycle 19.
+
+### Decisions made while planning
+- **D79 `:personas`/`:pe`:**
+  - One row per persona the team uses, plus the built-ins. Columns: PERSONA, RUNTIME, MODEL (its first harness), WORKSPACE, INSTANCES (agents with it), CAPS.
+  - `enter` opens `:agents` filtered to that persona's agents (an anchored name regex).
+- **D80 `:team`:** PERSONA, WANT (agents configured), RUNNING, EXITED, STOPPED. Scale requests wait for spec 4e (Q5); `+`/`-` aren't offered yet.
+- **D81 `:groups`:** `@team` and one `@<persona>` per persona the team uses, as mail addressing resolves them. Columns: GROUP, MEMBERS. `enter` opens the members on `:agents`, and `m` composes to the group.
+- **D82 `:nudges`:**
+  - AGENT, STATUS, UNREAD, QUEUED (unread the watcher hasn't told it about), TOLD (unread it has), LAST WAKE (label) and AGO.
+  - The data comes from `watcher.json` (`watch.Nudged`) and the wake log.
+- **D83 RESTARTS and AGE on `:agents`** (optional columns):
+  - RESTARTS is the starts in `sessions.jsonl` minus one.
+  - AGE is the time since the last start.
+  - Agents started before cycle 16 have no log, so they show `-`.
+- **D84 Marking:**
+  - `space` marks or unmarks the row and moves down. Marked rows show `✓ ` before their first cell. Marks are kept by key across refreshes and dropped when the view is left.
+  - On `:agents`, `r`, `ctrl-d` and `m` act on the marked rows when any are marked: `Restart 2 agents (builder-1, reviewer)?`, then one call each, and the marks clear. `m` opens compose to all of them.
+
+### Plan
+- **U1 `:personas`:** builder shows INSTANCES 2 and its caps. `enter` shows builder-1 and builder-2, not reviewer.
+- **U2 `:team`:** builder WANT 2, RUNNING 1, EXITED 1; reviewer 1/1/0.
+- **U3 `:groups`:** `@team` has 3 members and `@builder` 2. `enter` on `@builder` shows only builders. `m` opens compose To `@builder`.
+- **U4 `:nudges`:** the rows from `Snapshot.Nudges`.
+- **U5:** RESTARTS and AGE appear at 160 columns, and the agents golden at 100 is unchanged.
+- **U6 marking:**
+  - mark two rows;
+  - `r` asks about both, `n` calls nothing, and `y` restarts both;
+  - the marks are gone afterwards;
+  - `ctrl-d` the same;
+  - `m` composes to both;
+  - with nothing marked, `r` acts on the cursor row as before.
+- **U7 completion:** `personas`, `team`, `groups` and `nudges`.
+- **C1 backend `Load`:**
+  - `Personas` (the built-ins), `Nudges` (QUEUED/TOLD from a watcher state file and unread mail), and agents' `Restarts`/`Started` from `sessions.jsonl`.
+  - Rule 37: one agent's sessions don't count for another.
+
+### Red
+- U1–U7: 7 failures, all on assertions.
+- C1: on its assertion, after a fixture fix. The first run failed in `aw up` because builders need a git repo, so the test now uses the main-only team (rule 23: check the fixture).
+
+### Green
+- **UI:**
+  - `team.go`: `:personas`/`:pe`, `:team`, `:groups` and `:nudges`, plus `agentsOf` (an anchored regex, which tolerates a `✓ ` mark).
+  - Marking in `tableView`: `marked`, `space`, `targets`, and `askBulk` with `App.onYes`. Marks clear on the UI goroutine when you answer yes, not in the async action (`make test` runs `-race`).
+  - RESTARTS and AGE are optional columns on `:agents`.
+- **Backend:**
+  - `project.Personas` holds what `persona.Load` returned.
+  - `personaRows` uses the first harness.
+  - `watch.Nudged` reads the state file.
+  - `nudgeRows` splits unread mail into queued and told.
+  - Agents get `Restarts`/`Started` from `sessions.jsonl`.
+- **Golden:** `agents.golden` was re-blessed for one change only: the hints gained `<space> Mark`, which moved two hints. The table body is unchanged.
+
+### Mutation spot-checks
+- **Caught:** clearing marks on yes, the persona filter, the team's EXITED count, the last start (not the first), the unmark toggle, and queued/told.
+- **Missed at first:**
+  - unmark: no test pressed space twice on one row;
+  - queued/told: the fixture had 1 of each, so swapping them changed nothing (rule 37 again: asymmetric data).
+
+  Both fixtures were fixed, and both mutants are now caught.
+
+### Retro
+- Symmetric fixtures hide swapped fields. Two of the last three cycles found one (cost per row, queued/told). Rule 44: give every pair of counters in a fixture different values.
+
+### Known limitations (backlog)
+- **`:team` can't request a scale-up yet** (spec 4e, Q5).
+- **Groups are `@team` and the persona groups.** aw.toml has no custom groups yet.
+- **Marking is only on `:agents`.** Bulk mail actions (mark read, delete) on `:mail` would use the same `targets`.

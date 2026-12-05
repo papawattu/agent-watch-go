@@ -23,6 +23,8 @@ type AgentRow struct {
 	Unread        int
 	ExitStatus    int
 	Activity      time.Time
+	Restarts      int       // starts in sessions.jsonl minus one; -1 = unknown (D83)
+	Started       time.Time // the last start; zero = unknown
 	// Tokens, Cost and CostKnown are today's usage; the agents view fills them from Snapshot.Turns.
 	Tokens    int64
 	Cost      float64
@@ -48,6 +50,22 @@ type Snapshot struct {
 	Plans     []*plan.Plan // plan and backlog documents (D64)
 	Turns     []usage.Turn // model turns of the sessions aw started (D70)
 	BurnAlert int          // tokens per minute per agent; above it a row shows burning (D78); 0 = off
+	Personas  []PersonaRow // every persona the project knows (D79)
+	Nudges    []NudgeRow   // the watcher's view of each agent's mail (D82)
+}
+
+// PersonaRow is one persona definition.
+type PersonaRow struct {
+	Name, Runtime, Model, Workspace string
+	Caps                            []string
+}
+
+// NudgeRow is what the watcher has and hasn't told an agent about.
+type NudgeRow struct {
+	Agent        string
+	Queued, Told int // unread messages not yet nudged / already nudged
+	LastWake     string
+	LastWakeAt   time.Time
 }
 
 // Backend is the TUI's only way to read or change anything.

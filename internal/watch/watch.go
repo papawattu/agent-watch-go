@@ -69,6 +69,19 @@ type Alert struct {
 	Since time.Time `json:"since"`
 }
 
+// Nudged reads, per agent, the unread messages the watcher has already told it about (D82).
+func Nudged(stateFile string) (map[string][]string, error) {
+	st, err := (&Watcher{StateFile: stateFile}).load()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	for name, as := range st.Agents {
+		out[name] = as.Nudged
+	}
+	return out, nil
+}
+
 // Alerts reads the current alert of each agent from the watcher's state file.
 func Alerts(stateFile string) (map[string]Alert, error) {
 	st, err := (&Watcher{StateFile: stateFile}).load()

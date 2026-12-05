@@ -77,6 +77,7 @@ type project struct {
 	Manager    *agent.Manager
 	Store      *mail.Store
 	Tasks      *task.Board
+	Personas   map[string]*persona.Persona // every persona the project knows: built-ins and .aw/personas
 }
 
 // findHome returns $AW_HOME, or the nearest .aw/ with an aw.toml walking up from cwd.
@@ -134,8 +135,9 @@ func (d Deps) load() (*project, error) {
 					Subject: subject, Body: body})
 				return err
 			}},
-		Store: store,
-		Tasks: tasks,
+		Store:    store,
+		Tasks:    tasks,
+		Personas: ps,
 	}, nil
 }
 

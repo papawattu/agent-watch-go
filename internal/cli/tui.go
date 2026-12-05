@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -68,6 +69,10 @@ func (b *tuiBackend) Load() (ui.Snapshot, error) {
 		return s, err
 	}
 	s.BurnAlert = p.Config.Settings.BurnAlert
+	s.Personas = personaRows(p)
+	if s.Nudges, err = b.nudgeRows(); err != nil {
+		return s, err
+	}
 	sts, err := p.Manager.Status()
 	if err != nil {
 		return s, err
@@ -85,6 +90,9 @@ func (b *tuiBackend) Load() (ui.Snapshot, error) {
 		}
 		if e, err := p.Manager.Effective(st.Agent); err == nil && st.State != agent.Orphan {
 			r.Runtime, r.Model = runtimeText(e), e.Model
+		}
+		if recs, err := p.Manager.Sessions(st.Agent); err == nil && len(recs) > 0 { // D83
+			r.Restarts, r.Started = len(recs)-1, recs[len(recs)-1].Started
 		}
 		s.Agents = append(s.Agents, r)
 	}
@@ -402,4 +410,69 @@ func (b *tuiBackend) PlanFile(rel string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no plan %s", rel)
+}
+
+// personaRows are every persona the project knows, by name (D79).
+func personaRows(p *project) []ui.PersonaRow {
+	var out []ui.PersonaRow
+	for _, name := range sortedPersonaNames(p) {
+		ps := p.Personas[name]
+		r := ui.PersonaRow{Name: ps.Name, Runtime: ps.Runtime, Model: ps.Model, Workspace: ps.Workspace, Caps: ps.Capabilities}
+		if len(ps.Harnesses) > 0 {
+			r.Runtime, r.Model = ps.Harnesses[0].Runtime, ps.Harnesses[0].Model
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func sortedPersonaNames(p *project) []string {
+	var out []string
+	for n := range p.Personas {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// nudgeRows are each agent's unread mail split by whether the watcher has told it (D82),
+// and the last line aw typed into it.
+func (b *tuiBackend) nudgeRows() ([]ui.NudgeRow, error) {
+	p := b.p
+	told, err := watch.Nudged(p.watcherState())
+	if err != nil {
+		return nil, err
+	}
+	wakes, err := usage.ReadWakes(p.wakeLog())
+	if err != nil {
+		return nil, err
+	}
+	last := map[string]usage.Wake{}
+	for _, w := range wakes {
+		last[w.Agent] = w
+	}
+	var out []ui.NudgeRow
+	for _, a := range p.Config.Agents {
+		unread, err := p.Store.List(a.Name, true)
+		if err != nil {
+			return nil, err
+		}
+		was := map[string]bool{}
+		for _, id := range told[a.Name] {
+			was[id] = true
+		}
+		r := ui.NudgeRow{Agent: a.Name}
+		for _, e := range unread {
+			if was[e.Message.ID] {
+				r.Told++
+			} else {
+				r.Queued++
+			}
+		}
+		if w, ok := last[a.Name]; ok {
+			r.LastWake, r.LastWakeAt = w.Label(), w.At
+		}
+		out = append(out, r)
+	}
+	return out, nil
 }

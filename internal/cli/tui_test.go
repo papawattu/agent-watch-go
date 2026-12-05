@@ -2,12 +2,17 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"agent-watch/internal/tmux"
 	"agent-watch/internal/ui"
+	"agent-watch/internal/usage"
 )
 
 func (e *env) backend(as string) *tuiBackend {
@@ -220,4 +225,71 @@ func TestTUICommand(t *testing.T) {
 	if _, ok := e.tuis[0].(*ui.App); !ok {
 		t.Fatalf("model is %T", e.tuis[0])
 	}
+}
+
+// C1 (cycle 18): personas, nudges, restarts and age reach the TUI.
+func TestTUIBackendTeamData(t *testing.T) {
+	e := mainTeam(t)
+	e.run("", "up")
+	state := filepath.Join(e.root, ".aw", "state")
+	os.WriteFile(filepath.Join(state, "architect.sessions.jsonl"), []byte(
+		`{"id":"a","runtime":"claude-code","started":"2026-12-03T07:00:00Z"}`+"\n"+
+			`{"id":"b","runtime":"claude-code","started":"2026-12-03T08:00:00Z"}`+"\n"), 0o644)
+	e.run("orchestrator", "mail", "send", "architect", "-s", "one", "-m", "x")
+	e.run("orchestrator", "mail", "send", "architect", "-s", "two", "-m", "x")
+	e.run("orchestrator", "mail", "send", "architect", "-s", "three", "-m", "x")
+	ids := mailIDs(t, e, "architect")
+	ws, _ := json.Marshal(map[string]any{"agents": map[string]any{"architect": map[string]any{"nudged": ids[:1]}}})
+	os.WriteFile(filepath.Join(state, "watcher.json"), ws, 0o644)
+	usage.LogWake(filepath.Join(state, "typed.jsonl"), usage.Wake{At: e.clk, Agent: "architect", Kind: "mail", Detail: "-"})
+	b, err := newTUIBackend(e.deps("", &bytes.Buffer{}, &bytes.Buffer{}, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := b.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range s.Personas {
+		names = append(names, p.Name)
+	}
+	if !strings.Contains(strings.Join(names, ","), "builder") || !strings.Contains(strings.Join(names, ","), "qa") {
+		t.Fatalf("personas: %v", names)
+	}
+	for _, a := range s.Agents {
+		switch a.Name {
+		case "architect":
+			if a.Restarts != 1 || !a.Started.Equal(time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)) {
+				t.Fatalf("architect: restarts %d started %v", a.Restarts, a.Started)
+			}
+		case "orchestrator":
+			// rule 37: the architect's log isn't the orchestrator's (up wrote one start for it)
+			if a.Restarts != 0 || a.Started.IsZero() {
+				t.Fatalf("orchestrator restarts %d started %v", a.Restarts, a.Started)
+			}
+		}
+	}
+	var n *ui.NudgeRow
+	for i := range s.Nudges {
+		if s.Nudges[i].Agent == "architect" {
+			n = &s.Nudges[i]
+		}
+	}
+	if n == nil || n.Queued != 2 || n.Told != 1 || n.LastWake != "mail: -" {
+		t.Fatalf("nudges: %+v", s.Nudges)
+	}
+}
+
+func mailIDs(t *testing.T, e *env, box string) []string {
+	t.Helper()
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(e.run(box, "mail", "inbox", "--json")), &rows); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, r := range rows {
+		ids = append(ids, r["id"].(string))
+	}
+	return ids
 }

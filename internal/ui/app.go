@@ -66,6 +66,7 @@ type App struct {
 	question string
 	action   func() error
 	done     string
+	onYes    func() // runs on the UI goroutine when the question is answered yes (D84)
 
 	flash    string
 	flashBad bool
@@ -187,7 +188,7 @@ func act(done string, f func() error) tea.Cmd {
 }
 
 func (a *App) ask(question string, action func() error, done string) {
-	a.mode, a.question, a.action, a.done = confirming, question, action, done
+	a.mode, a.question, a.action, a.done, a.onYes = confirming, question, action, done, nil
 }
 
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -257,6 +258,10 @@ func (a *App) keyMsg(k tea.KeyMsg) tea.Cmd {
 		case "y", "Y":
 			a.mode = normal
 			action, done := a.action, a.done
+			if a.onYes != nil {
+				a.onYes()
+				a.onYes = nil
+			}
 			return func() tea.Msg { return actionMsg{done: done, err: action()} }
 		case "n", "N", "esc", "enter":
 			a.mode = normal
@@ -356,7 +361,7 @@ func (a *App) setFilter(t *tableView, f string) bool {
 }
 
 // commands are what : completes (D38); aliases still run but aren't offered.
-var commands = []string{"agents", "tasks", "mail", "inbox", "threads", "log", "plans", "backlog", "usage", "quit"}
+var commands = []string{"agents", "tasks", "personas", "team", "groups", "nudges", "mail", "inbox", "threads", "log", "plans", "backlog", "usage", "quit"}
 
 // complete is tab in : (D38): a command name, or a mailbox after "mail ".
 func (a *App) complete() {
@@ -429,6 +434,14 @@ func (a *App) run(line string) tea.Cmd {
 		v = newTable(plansRes, "", "")
 	case "backlog", "bl":
 		v = newTable(backlogRes, "", "")
+	case "personas", "pe":
+		v = newTable(personasRes, "", "")
+	case "team":
+		v = newTable(teamRes, "", "")
+	case "groups":
+		v = newTable(groupsRes, "", "")
+	case "nudges":
+		v = newTable(nudgesRes, "", "")
 	case "usage", "us":
 		v = newTable(usageRes, "today", "")
 	default:

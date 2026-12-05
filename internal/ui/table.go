@@ -47,6 +47,7 @@ type resource struct {
 	sorts       []sortKey
 	tail        bool  // follow the last row, like kubectl get -w (D43)
 	optional    []int // columns dropped, in this order, before any is cut when space runs out (D74)
+	markable    bool  // space marks rows for bulk actions (D84)
 }
 
 // tableView is the one generic table: filtering, cursor and scrolling for any resource.
@@ -60,6 +61,7 @@ type tableView struct {
 	offset int
 	sortBy *sortKey
 	desc   bool
+	marked map[string]bool // row keys marked with space (D84)
 }
 
 func newTable(res *resource, scope, filter string) *tableView {
@@ -79,6 +81,13 @@ func compileFilter(f string) (re *regexp.Regexp, exclude bool, err error) {
 func (v *tableView) recompute(a *App) {
 	atEnd := len(v.rows) == 0 || v.cursor >= len(v.rows)-1
 	all := v.res.rows(a, v.scope)
+	for i, r := range all {
+		if v.marked[r.key] && len(r.cells) > 0 {
+			cells := append([]string{}, r.cells...)
+			cells[0] = "✓ " + cells[0]
+			all[i].cells = cells
+		}
+	}
 	v.rows = all
 	if v.filter != "" {
 		if re, exclude, err := compileFilter(v.filter); err == nil {
@@ -173,9 +182,25 @@ func (v *tableView) handle(a *App, k tea.KeyMsg) (tea.Cmd, bool) {
 		v.move(0)
 	case "G":
 		v.move(len(v.rows) - 1)
+	case " ":
+		if !v.res.markable {
+			return nil, false
+		}
+		if r, ok := v.current(); ok {
+			if v.marked == nil {
+				v.marked = map[string]bool{}
+			}
+			if v.marked[r.key] {
+				delete(v.marked, r.key)
+			} else {
+				v.marked[r.key] = true
+			}
+			v.move(v.cursor + 1)
+			v.recompute(a)
+		}
 	default:
 		for _, b := range v.res.bindings {
-			if b.key == k.String() {
+			if b.key == k.String() && b.run != nil {
 				r, ok := v.current()
 				if !ok {
 					return nil, true
@@ -198,6 +223,44 @@ func (v *tableView) handle(a *App, k tea.KeyMsg) (tea.Cmd, bool) {
 }
 
 func (v *tableView) refresh(a *App) tea.Cmd { return nil }
+
+// targets are the marked rows' keys still shown, sorted, or else the cursor row's (D84).
+func (v *tableView) targets(r row) []string {
+	var out []string
+	for _, x := range v.rows {
+		if v.marked[x.key] {
+			out = append(out, x.key)
+		}
+	}
+	if len(out) == 0 {
+		return []string{r.key}
+	}
+	return out
+}
+
+// askBulk asks once about every target, then runs each, and clears the marks on yes.
+func (a *App) askBulk(v *tableView, r row, verb, done string, f func(string) error) {
+	ts := v.targets(r)
+	q := verb + " " + ts[0] + "?"
+	msg := done + " " + ts[0]
+	if len(ts) > 1 {
+		q = fmt.Sprintf("%s %d agents (%s)?", verb, len(ts), strings.Join(ts, ", "))
+		msg = fmt.Sprintf("%s %d agents", done, len(ts))
+	}
+	a.ask(q, func() error {
+		var errs []string
+		for _, t := range ts {
+			if err := f(t); err != nil {
+				errs = append(errs, t+": "+err.Error())
+			}
+		}
+		if len(errs) > 0 {
+			return fmt.Errorf("%s", strings.Join(errs, "; "))
+		}
+		return nil
+	}, msg)
+	a.onYes = func() { v.marked = nil; v.recompute(a) }
+}
 
 // body renders the header and the visible rows into w×h cells.
 func (v *tableView) body(a *App, w, h int) []string {
@@ -394,9 +457,10 @@ func logRows(a *App, _ string) []row {
 func init() {
 	agentsRes = &resource{
 		name: "Agents", crumb: "agents",
-		cols:     []string{"NAME", "PERSONA", "STATE", "STATUS", "TASK", "RUNTIME", "MODEL", "UNREAD", "TOKENS", "COST", "ACTIVE"},
+		cols:     []string{"NAME", "PERSONA", "STATE", "STATUS", "TASK", "RUNTIME", "MODEL", "UNREAD", "TOKENS", "COST", "ACTIVE", "RESTARTS", "AGE"},
 		wide:     0,
-		optional: []int{9, 8}, // COST, then TOKENS
+		optional: []int{12, 11, 9, 8}, // AGE, RESTARTS, COST, then TOKENS
+		markable: true,
 		rows: func(a *App, _ string) []row {
 			var out []row
 			today, burning := a.usageToday(), a.burning()
@@ -425,7 +489,8 @@ func init() {
 				}
 				out = append(out, row{key: ag.Name, style: st, bold: bold, data: ag, cells: []string{
 					ag.Name, dash(ag.Persona), state, status, dash(ag.Task), dash(ag.Runtime), dash(ag.Model),
-					strconv.Itoa(ag.Unread), usage.Human(ag.Tokens), usage.Money(ag.Cost, ag.CostKnown), active}})
+					strconv.Itoa(ag.Unread), usage.Human(ag.Tokens), usage.Money(ag.Cost, ag.CostKnown), active,
+					restarts(ag), startedAge(a, ag)}})
 			}
 			return out
 		},
@@ -439,15 +504,19 @@ func init() {
 				}})
 				return nil
 			}},
-			{hint{"m", "Mail"}, func(a *App, _ *tableView, r row) tea.Cmd { a.openForm(composeForm(r.key, "")); return nil }},
-			{hint{"r", "Restart"}, func(a *App, _ *tableView, r row) tea.Cmd {
-				a.ask("Restart "+r.key+"?", func() error { return a.b.Restart(r.key) }, "restarted "+r.key)
+			{hint{"m", "Mail"}, func(a *App, v *tableView, r row) tea.Cmd {
+				a.openForm(composeForm(strings.Join(v.targets(r), ","), ""))
 				return nil
 			}},
-			{hint{"ctrl+d", "Kill"}, func(a *App, _ *tableView, r row) tea.Cmd {
-				a.ask("Kill "+r.key+"?", func() error { return a.b.Kill(r.key) }, "killed "+r.key)
+			{hint{"r", "Restart"}, func(a *App, v *tableView, r row) tea.Cmd {
+				a.askBulk(v, r, "Restart", "restarted", a.b.Restart)
 				return nil
 			}},
+			{hint{"ctrl+d", "Kill"}, func(a *App, v *tableView, r row) tea.Cmd {
+				a.askBulk(v, r, "Kill", "killed", a.b.Kill)
+				return nil
+			}},
+			{hint{"space", "Mark"}, nil},
 			{hint{"d", "Describe"}, func(a *App, _ *tableView, r row) tea.Cmd { return a.push(newDescribe("agent", r.key)) }},
 			{hint{"t", "Tasks"}, func(a *App, _ *tableView, r row) tea.Cmd {
 				return a.push(newTable(tasksRes, "", regexp.QuoteMeta(r.key)))

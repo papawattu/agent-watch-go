@@ -13,6 +13,8 @@ aw tui                # k9s-style UI: :agents :tasks :mail :inbox :threads :log 
                       #   m compose (ctrl-s send), R reply, tasks: a assign, b block/unblock, D diff,
                       #   mail: t thread, u read/unread, F flag, ctrl-d delete (to trash/),
                       #   shift-letter sorts (see ?), ctrl-r refresh, text views: / search, n/N next/prev, w wrap
+                      # views: :agents :tasks :personas :team :groups :nudges :mail :inbox :threads :log
+                      #   :plans :backlog :usage; space marks agents for bulk r/ctrl-d/m
 aw who                # agents, state, hook status, runtime/model/MCP/tools, unread mail
 aw attach builder-1   # watch or steer an agent (C-b d to detach)
 aw peek builder-1     # print the last lines of its screen
