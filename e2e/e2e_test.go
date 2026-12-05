@@ -564,3 +564,30 @@ func TestE2EPiStatus(t *testing.T) {
 		t.Fatalf("the answer never reached the pane:\n%s", out)
 	}
 }
+
+// E2 (cycle 14, D59): a real Claude Code loads the agent-watch skill from the plugin dir aw
+// writes. Opt-in (AW_E2E_CLAUDE=1): it sends one short prompt to claude in print mode.
+func TestE2EClaudeLoadsSkill(t *testing.T) {
+	if testing.Short() || os.Getenv("AW_E2E_CLAUDE") == "" {
+		t.Skip("real claude test: set AW_E2E_CLAUDE=1 (needs claude and a login)")
+	}
+	if _, err := exec.LookPath("claude"); err != nil {
+		t.Skip("claude not installed")
+	}
+	p := &project{t: t, dir: t.TempDir()}
+	p.must("init")
+	os.WriteFile(filepath.Join(p.dir, ".aw", "aw.toml"), []byte("[team]\ndevops = 1\n"), 0o644)
+	p.must("up", "--no-watch", "devops") // writes .aw/state/devops.plugin
+	p.aw("", "down")
+	dir := filepath.Join(p.dir, ".aw", "state", "devops.plugin")
+	cmd := exec.Command("claude", "-p", "--plugin-dir", dir, "--model", "claude-haiku-5-5",
+		"Without using any tools: which skills are available to you? Reply with their names, one per line.")
+	cmd.Dir = p.dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("claude: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "agent-watch") {
+		t.Fatalf("claude doesn't list the agent-watch skill:\n%s", out)
+	}
+}

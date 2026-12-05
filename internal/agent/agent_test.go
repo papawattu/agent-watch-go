@@ -447,3 +447,74 @@ func TestHookStatusStamp(t *testing.T) {
 		t.Fatalf("want idle twice with different stamps: %q %q / %q %q", st1, s1, st2, s2)
 	}
 }
+
+// S7 (cycle 14, D57-D61): the skill is installed per agent under .aw/state, follows the
+// persona's capabilities across restarts, and skills: [] inlines the how-to instead.
+func TestSpawnInstallsSkill(t *testing.T) {
+	m, f := setup(t, mainOnlyTeam)
+	if err := m.Spawn("orchestrator"); err != nil {
+		t.Fatal(err)
+	}
+	ref := func(name string) string {
+		return filepath.Join(m.Home, "state", "orchestrator.plugin", "skills", "agent-watch", "references", name)
+	}
+	if _, err := os.Stat(ref("manage.md")); err != nil {
+		t.Fatalf("orchestrator should get manage.md: %v", err)
+	}
+	if !strings.Contains(f.Created[0].Cmd, "--plugin-dir "+filepath.Join(m.Home, "state", "orchestrator.plugin")) {
+		t.Fatalf("cmd: %s", f.Created[0].Cmd)
+	}
+	prompt, _ := os.ReadFile(filepath.Join(m.Home, "prompts", "orchestrator.md"))
+	if !strings.Contains(string(prompt), "agent-watch skill") || strings.Contains(string(prompt), "aw mail send <to>") {
+		t.Fatalf("with the skill the prompt keeps only the rules:\n%s", prompt)
+	}
+	if s, _ := m.Session("orchestrator"); !strings.Contains(s.Kickoff, "agent-watch skill") {
+		t.Fatalf("kickoff should point at the skill: %q", s.Kickoff)
+	}
+	// Nothing outside .aw is written (no ~/.claude, no repo files).
+	filepath.WalkDir(m.Root, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && !strings.HasPrefix(p, m.Home+string(filepath.Separator)) {
+			t.Errorf("file outside .aw: %s", p)
+		}
+		return nil
+	})
+
+	// A restart after the persona loses task.manage drops manage.md (rule 11).
+	o, _ := m.Config.Agent("orchestrator")
+	o.Persona.Capabilities = nil
+	if err := m.Stop("orchestrator"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Spawn("orchestrator"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ref("manage.md")); !os.IsNotExist(err) {
+		t.Fatalf("stale manage.md should be gone: %v", err)
+	}
+	if _, err := os.Stat(ref("mail.md")); err != nil {
+		t.Fatalf("mail.md should still be there: %v", err)
+	}
+}
+
+func TestSpawnWithoutSkill(t *testing.T) {
+	m, f := setup(t, mainOnlyTeam)
+	a, _ := m.Config.Agent("architect")
+	none := []string{}
+	a.Persona.Skills = &none
+	if err := m.Spawn("architect"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(f.Created[0].Cmd, "--plugin-dir") {
+		t.Fatalf("skills: [] must add no flag: %s", f.Created[0].Cmd)
+	}
+	if _, err := os.Stat(filepath.Join(m.Home, "state", "architect.plugin")); !os.IsNotExist(err) {
+		t.Fatalf("no plugin dir expected: %v", err)
+	}
+	prompt, _ := os.ReadFile(filepath.Join(m.Home, "prompts", "architect.md"))
+	if !strings.Contains(string(prompt), "aw mail send <to>") || !strings.Contains(string(prompt), "## How this team works") {
+		t.Fatalf("without the skill the prompt carries the how-to:\n%s", prompt)
+	}
+	if s, _ := m.Session("architect"); strings.Contains(s.Kickoff, "skill") {
+		t.Fatalf("no skill, no mention: %q", s.Kickoff)
+	}
+}

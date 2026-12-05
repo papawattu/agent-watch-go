@@ -19,6 +19,7 @@ import (
 	"agent-watch/internal/config"
 	"agent-watch/internal/persona"
 	"agent-watch/internal/runtime"
+	"agent-watch/internal/skill"
 	"agent-watch/internal/tmux"
 	"agent-watch/internal/workspace"
 )
@@ -247,13 +248,28 @@ func (m *Manager) prepare(a *config.Agent, ws string) (runtime.Launch, Effective
 	fail := func(err error) (runtime.Launch, Effective, error) { return runtime.Launch{}, Effective{}, err }
 	promptFile := filepath.Join(m.Home, "prompts", a.Name+".md")
 	vars := persona.Vars{
-		Agent:        a.Name,
-		Persona:      a.Persona.Name,
-		Project:      m.Config.Settings.Project,
-		Roster:       m.roster(a.Name),
-		MailProtocol: persona.MailProtocol(),
-		Workspace:    ws,
-		Branch:       m.branch(a),
+		Agent:     a.Name,
+		Persona:   a.Persona.Name,
+		Project:   m.Config.Settings.Project,
+		Roster:    m.roster(a.Name),
+		Workspace: ws,
+		Branch:    m.branch(a),
+	}
+	// D58: the rules always; the how-to as a skill, or inline for a persona without one.
+	var skillFiles map[string][]byte
+	var err error
+	vars.MailProtocol = persona.MailProtocol()
+	if a.Persona.HasSkill() {
+		if skillFiles, err = skill.Render(vars, a.Persona.Has); err != nil {
+			return fail(err)
+		}
+		vars.MailProtocol += "- For how to use `aw` (mail, tasks, hand-offs), use the agent-watch skill.\n"
+	} else {
+		howto, err := skill.Inline(vars, a.Persona.Has)
+		if err != nil {
+			return fail(err)
+		}
+		vars.MailProtocol += "\n" + howto
 	}
 	prompt, err := a.Persona.Render(vars)
 	if err != nil {
@@ -277,12 +293,18 @@ func (m *Manager) prepare(a *config.Agent, ws string) (runtime.Launch, Effective
 		SettingsFile: filepath.Join(m.Home, "state", a.Name+".settings.json"),
 		AwBin:        m.AwBin,
 		MCP:          servers, Allow: a.Persona.Tools.Allow, Deny: a.Persona.Tools.Deny, PiHome: m.PiHome,
+		Skill: skillFiles,
 	})
 	if err != nil {
 		return fail(err)
 	}
 	if err := writeFile(promptFile, []byte(prompt)); err != nil {
 		return fail(err)
+	}
+	for _, dir := range launch.Clean { // D59: a restart leaves no stale skill files
+		if err := os.RemoveAll(dir); err != nil {
+			return fail(err)
+		}
 	}
 	for p, b := range launch.Files {
 		if err := writeFile(p, b); err != nil {
@@ -615,8 +637,12 @@ func (m *Manager) newSession(a *config.Agent, vars persona.Vars, promptFile stri
 	if vars.Project != "" {
 		on = " on " + vars.Project
 	}
-	s.Kickoff = fmt.Sprintf("👋 You are %s, the %s%s. Your role and the team rules are in your system prompt (also %s). Start now: aw task mine, then aw mail inbox.",
-		a.Name, p.Name, on, promptFile)
+	useSkill := ""
+	if p.HasSkill() { // D61
+		useSkill = " Use the agent-watch skill for aw commands."
+	}
+	s.Kickoff = fmt.Sprintf("👋 You are %s, the %s%s. Your role and the team rules are in your system prompt (also %s).%s Start now: aw task mine, then aw mail inbox.",
+		a.Name, p.Name, on, promptFile, useSkill)
 	return s, nil
 }
 

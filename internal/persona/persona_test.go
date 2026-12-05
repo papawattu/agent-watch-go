@@ -256,3 +256,22 @@ func TestKickoff(t *testing.T) {
 		t.Fatalf("unknown field: want error naming kickoff, got %v", err)
 	}
 }
+
+// S6 (cycle 14, D60): skills is absent (the agent-watch skill), [] (none) or a list of known names.
+func TestSkills(t *testing.T) {
+	doc := func(line string) []byte {
+		return []byte(strings.Replace(builderDoc, "capabilities: []\n", "capabilities: []\n"+line+"\n", 1))
+	}
+	for line, want := range map[string]bool{"": true, "skills: []": false, "skills: [agent-watch]": true} {
+		p, err := Parse(doc(line))
+		if err != nil {
+			t.Fatalf("%q: %v", line, err)
+		}
+		if p.HasSkill() != want {
+			t.Errorf("%q: HasSkill = %v, want %v", line, p.HasSkill(), want)
+		}
+	}
+	if _, err := Parse(doc("skills: [agent-watch, nope]")); err == nil || !strings.Contains(err.Error(), `"nope"`) {
+		t.Fatalf("unknown skill: want error naming nope, got %v", err)
+	}
+}

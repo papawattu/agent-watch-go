@@ -34,6 +34,11 @@ aw watch --once       # one watcher pass: restart crashed agents, start new sess
 aw down               # stop the team and the watcher
 ```
 
+Each agent gets an **agent-watch skill** (how to use `aw`: mail, tasks, hand-offs, with only the
+references its capabilities need), installed per agent at launch: claude-code `--plugin-dir`,
+pi `--skill`. Nothing is written to `~/.claude`, `~/.pi` or the repo. `skills: []` in a persona
+turns it off and puts the how-to in its prompt instead.
+
 A persona can list harnesses in order of preference, and the MCP servers and tools it gets
 ([spec](docs/specs/persona-harness-preferences.md)):
 

@@ -143,3 +143,9 @@ task_stale    = "60m"   # an open, unblocked task unchanged this long = mail the
 - **Q3. Escalation target.** Work-nudge escalation and stalled tasks go to the orchestrator, stuck agents to the human. Should stuck agents go to the orchestrator first?
 - **Q4. Skill and protocol split.** Proposed: move the mail and task how-to into the skill, and keep only the always-on rules in the system prompt. Option: keep `protocol.md` as it is and make the skill an extra reference only (safer, but no token saving).
 - **Q5. Orchestrator heartbeat.** Should the orchestrator also get a periodic "review the board" nudge (for example every 30m while any task is open), even when no single task is its move? Not in scope above unless you say so.
+
+## As built (cycles 13–14, `docs/tdd/LOG.md` D46–D61)
+
+- **Kickoff text** has no quote characters: the `shell` runtime types it into bash, where an apostrophe left a continuation prompt.
+- **The skill's references** are `references/` (the Agent Skills layout), not `reference/`. There is one page each for `mail`, `tasks`, `review`, `merge`, `qa`, `accept`, `manage` and `bugs`, gated by capability.
+- **A persona with `skills: []`** gets the how-to inlined in its prompt, so it still knows how to use `aw`.

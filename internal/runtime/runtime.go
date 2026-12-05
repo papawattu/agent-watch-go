@@ -21,6 +21,8 @@ type Spec struct {
 	MCP            *Servers // nil = the harness's own default; empty = none
 	Allow, Deny    []string // harness-neutral tool names (D32)
 	PiHome         string   // the user's pi agent dir, for models.json (D33)
+	// Skill is the agent-watch skill's files (path in the skill dir -> content); nil = none (D59).
+	Skill map[string][]byte
 }
 
 // Servers are MCP server definitions by name, as in .aw/mcp.json.
@@ -32,6 +34,7 @@ type Launch struct {
 	Env     map[string]string // extra env
 	Files   map[string][]byte // files to write before starting (path -> content)
 	Links   map[string]string // symlinks to make before starting (path -> target)
+	Clean   []string          // directories to remove before writing Files (D59)
 }
 
 // Adapter knows how to start one kind of agent CLI with a persona applied.
@@ -182,7 +185,36 @@ func (claudeCode) Launch(s Spec) (Launch, error) {
 		}
 		args = append(args, "--mcp-config", path, "--strict-mcp-config")
 	}
-	return Launch{Command: command(program, args...), Files: files}, nil
+	l := Launch{Files: files}
+	if s.Skill != nil {
+		// D59: a per-agent plugin dir holds the skill; nothing goes into the user's ~/.claude.
+		dir := filepath.Join(filepath.Dir(s.SettingsFile), s.Agent+".plugin")
+		manifest, err := json.MarshalIndent(map[string]string{"name": skillName, "version": "1",
+			"description": "agent-watch: mail, tasks and hand-offs with the aw command"}, "", "  ")
+		if err != nil {
+			return Launch{}, err
+		}
+		files[filepath.Join(dir, ".claude-plugin", "plugin.json")] = manifest
+		addSkill(files, filepath.Join(dir, "skills", skillName), s.Skill)
+		l.Clean = []string{dir}
+		args = append(args, "--plugin-dir", dir)
+	}
+	l.Command = command(program, args...)
+	return l, nil
+}
+
+const skillName = "agent-watch"
+
+// skillDir is where pi and shell agents get the skill: <state>/<agent>.skills/agent-watch.
+func skillDir(s Spec) (parent, dir string) {
+	parent = filepath.Join(filepath.Dir(s.SettingsFile), s.Agent+".skills")
+	return parent, filepath.Join(parent, skillName)
+}
+
+func addSkill(files map[string][]byte, dir string, skill map[string][]byte) {
+	for rel, b := range skill {
+		files[filepath.Join(dir, filepath.FromSlash(rel))] = b
+	}
 }
 
 // hookSettings is a Claude Code settings document whose hooks report status to the watcher.
@@ -257,6 +289,12 @@ func (pi) Launch(s Spec) (Launch, error) {
 		l.Links = map[string]string{filepath.Join(dir, "models.json"): filepath.Join(s.PiHome, "models.json")}
 		args = append(args, "--agent-dir", dir)
 	}
+	if s.Skill != nil {
+		parent, dir := skillDir(s)
+		addSkill(l.Files, dir, s.Skill)
+		l.Clean = []string{parent}
+		args = append(args, "--skill", dir)
+	}
 	l.Command = command(program, args...)
 	return l, nil
 }
@@ -301,7 +339,15 @@ func (shell) Launch(s Spec) (Launch, error) {
 	if program == "" {
 		program = "bash"
 	}
-	return Launch{Command: program, Env: map[string]string{"AW_PERSONA_PROMPT": s.PromptFile}}, nil
+	l := Launch{Command: program, Env: map[string]string{"AW_PERSONA_PROMPT": s.PromptFile}}
+	if s.Skill != nil {
+		parent, dir := skillDir(s)
+		l.Files = map[string][]byte{}
+		addSkill(l.Files, dir, s.Skill)
+		l.Clean = []string{parent}
+		l.Env["AW_SKILL_DIR"] = dir
+	}
+	return l, nil
 }
 
 func (claudeCode) Program() string { return "claude" }

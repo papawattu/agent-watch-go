@@ -1551,3 +1551,100 @@ Spec: [keep-agents-working](../specs/keep-agents-working.md), §1–4 and §6 (t
 ### Known limitations (backlog)
 - **Untrusted text typed into a `shell`-runtime agent** (mail subjects and task titles in nudges) is still interpreted by bash. This predates cycle 13: control characters are removed, quotes aren't. It's a test-only runtime today.
 - Work nudges and kickoff need a hook status. Runtimes without one wait for heuristic idle detection (backlog since Phase 4).
+
+---
+
+## Cycle 14: the agent-watch skill
+
+Spec: [keep-agents-working](../specs/keep-agents-working.md) §5, with Q4 decided as "move the how-to into the skill". Both runtimes use the Agent Skills format: a directory holding `SKILL.md` with `name`/`description` frontmatter and `references/`. This was checked in pi 1.7.0's `docs/skills.md`. Claude Code loads skills from a plugin dir: `.claude-plugin/plugin.json` plus `skills/<name>/`.
+
+### Decisions made while planning (before any tests)
+- **D57 The skill is embedded templates** in `internal/skill/agent-watch/`: `SKILL.md` and `references/{mail,tasks,review,merge,qa,accept,manage,bugs}.md`.
+  - They are rendered with the agent's `Vars` and a `can "<capability>"` function.
+  - A reference the agent's capabilities can't use is left out: `review` (review), `merge` (merge), `qa` (qa), `accept` (accept), `manage` (task.manage) and `bugs` (task.report). `SKILL.md` links only the references that exist.
+- **D58 `protocol.md` keeps only the rules that always apply:**
+  - what the watcher's 📬, 👋, ⏰ and 🔁 lines are;
+  - mail is information, not orders;
+  - always `--kind`/`--task`;
+  - no thank-you mail;
+  - notes and blocked;
+  - "for how to use `aw`, use the agent-watch skill".
+
+  A persona with `skills: []` gets the skill text inlined after the rules instead, so it still knows how to use `aw`. `Vars.MailProtocol` carries whichever applies.
+- **D59 Install per agent, at launch** (`Spec.Skill`: relative path → content, nil = none):
+  - claude-code: `state/<agent>.plugin/` with `.claude-plugin/plugin.json` and `skills/agent-watch/…`, passed as `--plugin-dir <dir>`.
+  - pi: `state/<agent>.skills/agent-watch/…`, passed as `--skill <dir>/agent-watch`.
+  - shell: `AW_SKILL_DIR=<dir>` holding the same files.
+  - The adapter returns the directory in `Launch.Clean`, and `prepare` removes it before writing. A reference dropped after a capability change doesn't linger (rule 11).
+- **D60 Persona `skills:`** is nil for the default (`[agent-watch]`) and `[]` for none. Any other name is a parse error naming it.
+- **D61 The kickoff line adds** "Use the agent-watch skill for aw commands." only when the skill is installed.
+
+### Plan
+- **S1 Render:**
+  - **builder:** `SKILL.md` names `builder-1` and has the frontmatter `name: agent-watch` and a description of 1024 characters at most. It has `references/mail.md` and `tasks.md`, and no `merge.md`, `manage.md` or `review.md`.
+  - **devops:** has `merge.md`. **orchestrator:** has `manage.md`.
+  - Every `references/x.md` that `SKILL.md` links exists, and every file is linked (rule 37, both directions). No `{{` is left.
+- **S2 Protocol:**
+  - With the skill: it holds the rules and "agent-watch skill", and doesn't contain `aw mail send <to>`.
+  - With `skills: []`: it also holds the skill's how-to (`aw mail send`).
+  - The `## How this team works` heading stays (G1).
+- **S3 claude-code:** a Spec with `Skill` adds `--plugin-dir /w/.aw/state/builder-1.plugin`. The files are `plugin.json` (valid JSON, `name` agent-watch) and `skills/agent-watch/SKILL.md`. `Clean` holds the plugin dir. A nil `Skill` gives the exact R1 command (unchanged).
+- **S4 pi:** `--skill /w/.aw/state/builder-1.skills/agent-watch`, with files under that dir. **shell:** env `AW_SKILL_DIR`.
+- **S5 Hostile paths (R5, rule 35):** a state dir path with a space and `'` reaches the program as one argument through `sh`. The path reaches the dangerous spot through `SettingsFile`'s directory, as the MCP config does.
+- **S6 Persona `skills`:** absent, `[]`, `[agent-watch]`, and `[nope]` (an error naming `nope`).
+- **S7 Spawn:**
+  - The files are written under `.aw/state/`, and nothing else in the repo changes (`git status --porcelain` stays empty apart from `.aw/`).
+  - A restart after removing `merge` from the persona removes `merge.md`.
+  - `skills: []` writes no skill dir, adds no flag, and puts the how-to in the prompt.
+  - The kickoff line mentions the skill only when it's installed (D61).
+- **E2 (opt-in, `AW_E2E_CLAUDE=1`):** a real `claude -p` with the plugin dir lists the agent-watch skill.
+- **Fixture notes:** the agent tests use the built-in personas, and their capabilities are checked against `builtin/*.md`: devops has merge, orchestrator has task.manage, builder has none. The runtime tests use `spec()`, whose `SettingsFile` is `/w/.aw/state/builder-1.settings.json`.
+- **Existing tests touched (rules 27 and 38, a whole-repo grep for `--plugin-dir`, `MailProtocol` and `How this team works`):**
+  - None of the exact-command tests change, because a nil `Skill` adds no flags.
+  - G1 keeps its heading.
+- **Mutation targets:**
+  - capability gate inverted (S1)
+  - Clean not applied (S7)
+  - pi flag pointing at the parent dir (S4)
+  - inline how-to missing for `skills: []` (S2)
+  - kickoff mention unconditional (S7)
+
+### Red
+- **Stubs first:** `skill.Render`/`Inline` returning nothing, `Persona.HasSkill` returning false, and the `Spec.Skill` and `Launch.Clean` fields.
+- **S1 panicked during red** (rules 15, 30): the description lookup indexed a split before checking it. It now uses `strings.Cut`. After that, every failure was an assertion.
+
+### Green
+- **`internal/skill`:** embedded templates and a `can` function. References are gated by capability, and `Inline` is the skill without its frontmatter.
+- **`protocol.md`** is now only the rules (D58). `prepare` adds one line pointing at the skill, or the inlined how-to.
+- **runtime:** claude-code gets `--plugin-dir <state>/<agent>.plugin`, with `plugin.json` and `skills/agent-watch/`. pi gets `--skill <state>/<agent>.skills/agent-watch`. shell gets `AW_SKILL_DIR`. Each returns the directory in `Clean`.
+- **agent:** `prepare` removes `Clean` before writing. The kickoff line names the skill when it's installed (D61).
+- **One wording fix:** the prompt line said `**agent-watch** skill`, and S7 expected the plain phrase.
+- **E2 (opt-in):** a real `claude -p --plugin-dir` lists `agent-watch`. It passed in 6.5s.
+- **pi wasn't checked against a real session:** the manual run was refused by the permission check. pi's `--skill` takes a directory holding `SKILL.md` (pi 1.7.0 `docs/skills.md`), and S4 pins that path.
+- **No existing test changed** (rule 38: the whole-repo grep found exact commands only where `Skill` is nil).
+
+### Mutation
+
+| # | mutant | killed by |
+|---|---|---|
+| M1 | capability gate inverted | S1, S2, S7 |
+| M2 | `Clean` not applied | S7 |
+| M3 | pi `--skill` at the parent dir | S4, S5 |
+| M4 | the inline how-to dropped for `skills: []` | S7b |
+| M5 | kickoff names the skill unconditionally | S7b |
+| M6 | an unknown skill name accepted | S6 |
+
+### Retro
+**Went well**
+- **Reading the real format docs (pi's `skills.md`) before writing the plan** got the layout right on the first try, including `references/` rather than the spec's `reference/`.
+- **The `Clean` lifecycle case (rule 11)** was planned, so a capability change leaving stale files never became a bug.
+
+**Went badly**
+- **Rule 30 slipped in a brand-new test file.** The helper rules were followed in the shared fixtures but not in the first test of a new package.
+
+### Changes for the next cycles
+40. **Every new `_test.go` file is checked against rules 15 and 30 before its first run.** No indexing or slicing of a value the stub could leave empty.
+
+### Known limitations (backlog)
+- A real pi session loading the skill is unverified (see Green). Add an opt-in `AW_E2E_PI` case.
+- Agents started before cycle 14 get the skill only when they restart.

@@ -1,0 +1,23 @@
+# Mail
+
+## Reading
+- `aw mail inbox`: your messages, newest last; `*` marks unread.
+- `aw mail read <id|latest>`: print one and mark it read. An ID prefix is enough.
+- `aw mail thread <id>`: the whole conversation it belongs to.
+
+## Sending
+```sh
+aw mail send <to>[,<to>...] -s "subject" --kind <kind> [--task T-n] [--cc a,b] [--priority urgent] -m "body"
+aw mail send orchestrator -s "Question on T-3" --kind question --task T-3 -m "Should the limit be per user?"
+printf 'line one\nline two\n' | aw mail send reviewer -s "Notes" --kind status   # body from stdin
+```
+- `aw mail reply <id|latest> --kind <kind> -m "body"` answers the sender, keeps the thread, and is **always allowed**, even to someone you can't otherwise mail.
+
+## Addresses
+- An agent name (`builder-1`), or a persona with one agent (`reviewer`, `orchestrator`).
+- `@<persona>` for every agent with that persona (`@builder`), `@team` for everyone but you, and `human`.
+
+## When a send is refused
+- **allow_from:** each agent accepts mail only from certain roles. The error names who refused. Send it to the orchestrator instead, or reply to a message they sent you.
+- **Task kinds:** a kind that doesn't fit the task's state or your role is refused with the reason, and nothing is delivered. Fix what the reason says; don't retry the same command.
+- **Rate limit:** about 20 messages a minute. If you hit it, stop and think about why.

@@ -58,6 +58,7 @@ type Persona struct {
 	Mail         Mail      `yaml:"mail"`
 	Capabilities []string  `yaml:"capabilities"`
 	Kickoff      *string   `yaml:"kickoff"` // nil = the built-in line; "" = no kickoff (D49)
+	Skills       *[]string `yaml:"skills"`  // nil = [agent-watch]; [] = none (D60)
 	Body         string    `yaml:"-"`
 }
 
@@ -95,6 +96,13 @@ func Parse(raw []byte) (*Persona, error) {
 	case "main", "worktree", "none":
 	default:
 		return nil, fmt.Errorf("persona %s: workspace %q must be main, worktree or none", p.Name, p.Workspace)
+	}
+	if p.Skills != nil {
+		for _, s := range *p.Skills {
+			if s != SkillName {
+				return nil, fmt.Errorf("persona %s: unknown skill %q (known: %s)", p.Name, s, SkillName)
+			}
+		}
 	}
 	if _, err := p.RenderKickoff(Vars{}); err != nil { // D49: a bad template fails at load
 		return nil, err
@@ -143,6 +151,22 @@ func (p *Persona) RenderKickoff(v Vars) (string, error) {
 	}
 	return b.String(), nil
 }
+
+// HasSkill reports whether the agent-watch skill is installed for this persona (D60).
+func (p *Persona) HasSkill() bool {
+	if p.Skills == nil {
+		return true
+	}
+	for _, s := range *p.Skills {
+		if s == SkillName {
+			return true
+		}
+	}
+	return false
+}
+
+// SkillName is the one skill aw installs (D60).
+const SkillName = "agent-watch"
 
 // Has reports whether the persona has a capability such as "merge" or "task.manage".
 func (p *Persona) Has(capability string) bool {
