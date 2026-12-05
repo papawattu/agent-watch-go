@@ -102,3 +102,59 @@ func TestCommandSurvivesShell(t *testing.T) {
 		t.Fatal("empty string must quote to ''")
 	}
 }
+
+func piSpec() Spec {
+	s := spec()
+	s.Model = "vllm/qwen3.8-27b"
+	return s
+}
+
+// R6: pi gets the persona prompt, the model, a name, and the status extension.
+func TestPiCommand(t *testing.T) {
+	l := launch(t, "pi", piSpec())
+	want := "pi --model vllm/qwen3.8-27b --append-system-prompt /w/.aw/prompts/builder-1.md --name builder-1 --approve -e /w/.aw/state/builder-1.pi-status.ts"
+	if l.Command != want {
+		t.Fatalf("command:\n got %s\nwant %s", l.Command, want)
+	}
+	s := piSpec()
+	s.Readonly = true
+	s.Cmd = "/opt/pi/bin/pi --verbose"
+	l = launch(t, "pi", s)
+	if !strings.HasPrefix(l.Command, "/opt/pi/bin/pi --verbose --model ") ||
+		!strings.HasSuffix(l.Command, " --exclude-tools edit,write") {
+		t.Fatalf("override/readonly: %s", l.Command)
+	}
+	s = piSpec()
+	s.Model = ""
+	if l = launch(t, "pi", s); strings.Contains(l.Command, "--model") {
+		t.Fatalf("empty model must leave pi's default: %s", l.Command)
+	}
+}
+
+// R7: the status extension reports the same states as the Claude Code hooks.
+func TestPiStatusExtension(t *testing.T) {
+	l := launch(t, "pi", piSpec())
+	raw, ok := l.Files["/w/.aw/state/builder-1.pi-status.ts"]
+	if !ok {
+		t.Fatalf("extension not produced: %v", l.Files)
+	}
+	src := string(raw)
+	for event, state := range map[string]string{"session_start": "idle", "agent_start": "busy", "agent_settled": "idle", "ui_prompt_start": "waiting", "ui_prompt_end": "busy"} {
+		if !strings.Contains(src, `pi.on("`+event+`", () => report("`+state+`"))`) {
+			t.Errorf("%s -> %s missing:\n%s", event, state, src)
+		}
+	}
+	if !strings.Contains(src, `const AW = "/usr/local/bin/aw";`) {
+		t.Errorf("aw binary not baked in:\n%s", src)
+	}
+}
+
+// R8: a hostile aw path is a valid JS string literal, not code.
+func TestPiExtensionQuotesAwBin(t *testing.T) {
+	s := piSpec()
+	s.AwBin = "/tmp/a\"; process.exit(1); \"\n"
+	src := string(launch(t, "pi", s).Files["/w/.aw/state/builder-1.pi-status.ts"])
+	if !strings.Contains(src, `const AW = "/tmp/a\"; process.exit(1); \"\n";`) {
+		t.Fatalf("aw path not escaped:\n%s", src)
+	}
+}
