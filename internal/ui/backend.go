@@ -57,6 +57,8 @@ type Snapshot struct {
 	Coxswain string
 	Loops    []coxswain.Loop
 	LoopsErr string
+	// ConfigErr is why an edit to aw.toml wasn't applied: the TUI keeps the last good config (D114).
+	ConfigErr string
 }
 
 // PersonaRow is one persona definition.

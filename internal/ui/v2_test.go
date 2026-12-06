@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"agent-watch/internal/task"
 	"strings"
 	"testing"
 	"time"
@@ -181,4 +182,27 @@ func TestHelpV2Keys(t *testing.T) {
 	h.cmd("m")
 	h.keys("?")
 	h.has("<t>", "Thread", "<u>", "Read/Unread", "<F>", "Flag", "<ctrl-d>", "Delete", "<M>", "Sort mailbox")
+}
+
+// t on an agent lists the tasks it owns or reviews, by name rather than by a text filter
+// (cox-builder-1's task isn't builder-1's); an empty list says so and how to see them all (D115).
+func TestAgentTasks(t *testing.T) {
+	h := newH(t, 120, 30)
+	h.f.snap.Agents = append(h.f.snap.Agents, AgentRow{Name: "cox-builder-1", Persona: "builder", State: "remote", Status: "idle", Runtime: "coxswain"},
+		AgentRow{Name: "orchestrator", Persona: "orchestrator", State: "running", Status: "idle"})
+	h.f.snap.Tasks = append(h.f.snap.Tasks, &task.Task{ID: "T-3", Title: "Remote work", State: task.InProgress, Owner: "cox-builder-1", Reviewer: "reviewer", Created: t0})
+	h.send(tickMsg{})
+	h.cmd("agents")
+	h.keys("t")
+	h.has("Tasks(builder-1)[1]", "Login form")
+	h.lacks("Remote work", "Signup")
+	h.key(tea.KeyEsc)
+	h.keys("jjt")
+	h.has("Tasks(reviewer)[3]")
+	h.key(tea.KeyEsc)
+	h.keys("jt")
+	h.has("Tasks(cox-builder-1)[1]", "Remote work")
+	h.key(tea.KeyEsc)
+	h.keys("jt")
+	h.has("Tasks(orchestrator)[0]", "orchestrator has no tasks", "esc goes back")
 }

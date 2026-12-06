@@ -45,10 +45,11 @@ type resource struct {
 	rows        func(a *App, scope string) []row
 	bindings    []binding // enter is bindings[0] when its key is "enter"
 	sorts       []sortKey
-	tail        bool            // follow the last row, like kubectl get -w (D43)
-	optional    []int           // columns dropped, in this order, before any is cut when space runs out (D74)
-	markable    bool            // space marks rows for bulk actions (D84)
-	noRow       map[string]bool // binding keys that work on an empty table too (the row is zero)
+	tail        bool                      // follow the last row, like kubectl get -w (D43)
+	optional    []int                     // columns dropped, in this order, before any is cut when space runs out (D74)
+	markable    bool                      // space marks rows for bulk actions (D84)
+	noRow       map[string]bool           // binding keys that work on an empty table too (the row is zero)
+	empty       func(scope string) string // what an empty scoped view says (D115); nil = nothing
 	// scope applies number key n (0 all, 1 human, 2-9 favourites) to the view (D87); nil = none.
 	scope func(a *App, v *tableView, n int, who string) bool
 }
@@ -406,7 +407,23 @@ func (v *tableView) body(a *App, w, h int) []string {
 		}
 		out = append(out, st.Render(line(r.cells)))
 	}
+	if len(v.rows) == 0 && len(out) < h { // D115: an empty view says why
+		if e := v.emptyText(); e != "" {
+			out = append(out, labelStyle.Render(fit(" "+e, w)))
+		}
+	}
 	return out
+}
+
+// emptyText explains an empty table: a filter that matches nothing, or a scope with no rows.
+func (v *tableView) emptyText() string {
+	switch {
+	case v.filter != "":
+		return "nothing matches /" + v.filter + " (esc clears the filter)"
+	case v.scope != "" && v.res.empty != nil:
+		return v.res.empty(v.scope)
+	}
+	return ""
 }
 
 // The resources (PLAN §7.2).
@@ -566,7 +583,7 @@ func init() {
 			{hint{"e", "Edit aw.toml"}, func(a *App, _ *tableView, _ row) tea.Cmd { return a.edit("config", "", "aw.toml") }},
 			{hint{"d", "Describe"}, func(a *App, _ *tableView, r row) tea.Cmd { return a.push(newDescribe("agent", r.key)) }},
 			{hint{"t", "Tasks"}, func(a *App, _ *tableView, r row) tea.Cmd {
-				return a.push(newTable(tasksRes, "", regexp.QuoteMeta(r.key)))
+				return a.push(newTable(tasksRes, r.key, "")) // D115: by name, not a text match
 			}},
 		},
 		sorts: []sortKey{
@@ -583,10 +600,14 @@ func init() {
 		wide:     1,
 		optional: []int{7},
 		scope:    filterScope(false),
-		rows: func(a *App, _ string) []row {
+		empty:    func(agent string) string { return agent + " has no tasks (esc goes back)" },
+		rows: func(a *App, agent string) []row {
 			var out []row
 			tokens := a.taskTokens()
 			for _, t := range a.snap.Tasks {
+				if agent != "" && t.Owner != agent && t.Reviewer != agent { // D115: the agent's own and its reviews
+					continue
+				}
 				out = append(out, row{key: t.ID, style: taskStyle(t.State), data: t, cells: []string{
 					t.ID, t.Title, t.State, dash(t.Owner), dash(t.Reviewer), dash(t.Branch), age(a.now(), t.Created),
 					usage.Human(tokens[t.ID])}})

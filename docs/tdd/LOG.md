@@ -2563,3 +2563,18 @@ Spec D-B3. Target: the homelab cluster (context `default`, namespace `aw-coxswai
   - `modelEndpoint` is `host:port`, as coxswain's samples use.
   - A dispatcher-shaped Loop passed `kubectl create --dry-run=server` in `aw-coxswain`.
 - **D113 config:** `[coxswain] namespaces` is required once there is a remote agent (D112). Three older fixtures gained `namespaces`; a config case asserts the new message.
+
+---
+
+## TUI fixes (user report, 2026-12-06): the empty tasks view, and remote builders missing
+
+- **"In the task view it's empty, I have to press esc to see the tasks".** `t` on an agent row pushed the tasks view with a text filter of the agent's name.
+  - On an agent with no tasks (the cursor's first row, architect), that gave an empty table titled `Tasks(/architect)[0]`, and `esc` cleared the filter.
+  - The text match was also wrong: `builder-1` matched `cox-builder-1`'s tasks.
+  - **D115:** `t` now scopes the view to the agent by name, showing the tasks it owns or reviews, titled `Tasks(builder-1)`.
+  - Any empty table now says why: "<agent> has no tasks (esc goes back)", or "nothing matches /<f> (esc clears the filter)".
+- **"I want to see all the builders, local and remote".** The TUI loaded aw.toml once at startup, so a TUI started before `cox-builder-1` was added never showed it.
+  - **D114:** the backend reloads the project when aw.toml's mtime changes.
+  - A config that fails to load keeps the last good one, and the footer shows "aw.toml not reloaded: <error>".
+- **Tests.** TestAgentTasks went red on its first assertion, and TestTUIBackendReloadsConfig red on "after the edit". TestTasksView's old `Tasks(/builder-1)` title was updated to the new one.
+- **Mutants:** reviews, scoped, empty, reload, swap and cfgerr are all caught.

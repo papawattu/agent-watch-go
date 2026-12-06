@@ -37,6 +37,9 @@ type tuiBackend struct {
 	loops    []coxswain.Loop
 	loopsErr string
 	loopsAt  time.Time
+	// aw.toml's mtime when p was loaded, and why a later edit failed to load (D114).
+	cfgMod time.Time
+	cfgErr string
 }
 
 // newTUIBackend loads the project once; the TUI then reads it through the backend.
@@ -45,8 +48,37 @@ func newTUIBackend(d Deps) (*tuiBackend, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &tuiBackend{d: d, p: p, plans: &plan.Scanner{Root: p.Root, Exclude: p.Config.Settings.PlansExclude, Now: d.Now},
-		usage: &usage.Reader{Prices: p.Config.Prices}}, nil
+	b := &tuiBackend{d: d, p: p, plans: &plan.Scanner{Root: p.Root, Exclude: p.Config.Settings.PlansExclude, Now: d.Now},
+		usage: &usage.Reader{Prices: p.Config.Prices}}
+	b.cfgMod = b.configMod()
+	return b, nil
+}
+
+func (b *tuiBackend) configMod() time.Time {
+	fi, err := os.Stat(filepath.Join(b.p.Home, "aw.toml"))
+	if err != nil {
+		return time.Time{}
+	}
+	return fi.ModTime()
+}
+
+// reload loads the project again when aw.toml has changed since it was loaded, so a running
+// TUI sees agents added or removed (D114). A config that doesn't load keeps the last good one.
+func (b *tuiBackend) reload() {
+	mod := b.configMod()
+	if mod.Equal(b.cfgMod) {
+		return
+	}
+	b.cfgMod = mod
+	p, err := b.d.load()
+	if err != nil {
+		b.cfgErr = err.Error()
+		return
+	}
+	b.p, b.cfgErr = p, ""
+	b.plans.Exclude = p.Config.Settings.PlansExclude
+	b.usage.Prices = p.Config.Prices
+	b.loops, b.loopsErr, b.loopsAt = nil, "", time.Time{}
 }
 
 // boxes are the mailboxes the TUI lists: every agent's and the human's.
@@ -59,8 +91,9 @@ func (b *tuiBackend) boxes() []string {
 }
 
 func (b *tuiBackend) Load() (ui.Snapshot, error) {
+	b.reload()
 	p := b.p
-	s := ui.Snapshot{Project: p.Config.Settings.Project, WatcherUp: p.Tmux.HasSession(tmux.WatcherSession)}
+	s := ui.Snapshot{Project: p.Config.Settings.Project, WatcherUp: p.Tmux.HasSession(tmux.WatcherSession), ConfigErr: b.cfgErr}
 	if s.Project == "" {
 		s.Project = filepath.Base(p.Root)
 	}

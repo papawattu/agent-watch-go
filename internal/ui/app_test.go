@@ -544,7 +544,7 @@ func TestTasksView(t *testing.T) {
 
 	h.cmd("ag")
 	h.keys("t")
-	h.has("Tasks(/builder-1)[1]", "<agents> > <tasks>", "Login form")
+	h.has("Tasks(builder-1)[1]", "<agents> > <tasks>", "Login form")
 	h.lacks("Signup")
 }
 

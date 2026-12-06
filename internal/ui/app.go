@@ -857,6 +857,9 @@ func (a *App) footer() string {
 		}
 		right = st.Render(a.flash) + " "
 	} else {
+		if e := a.snap.ConfigErr; e != "" { // D114
+			right = flashErr.Render("aw.toml not reloaded: "+e) + "  "
+		}
 		if l := a.loopLine(); l != "" { // D100
 			right = labelStyle.Render(l) + "  "
 		}

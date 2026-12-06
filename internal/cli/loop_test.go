@@ -271,3 +271,44 @@ func TestWatchDispatches(t *testing.T) {
 		t.Fatalf("no kubectl create in %q", e.ran)
 	}
 }
+
+// The TUI picks up aw.toml edits on its next refresh: a remote agent added while it runs
+// shows up without restarting it (D114).
+func TestTUIBackendReloadsConfig(t *testing.T) {
+	e := remoteEnv(t)
+	cfg := filepath.Join(e.root, ".aw", "aw.toml")
+	full, _ := os.ReadFile(cfg)
+	os.WriteFile(cfg, []byte("[team]\norchestrator = 1\narchitect = 1\n"), 0o644)
+	b, err := newTUIBackend(e.deps("", &bytes.Buffer{}, &bytes.Buffer{}, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := func() []string {
+		s, err := b.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ns []string
+		for _, a := range s.Agents {
+			ns = append(ns, a.Name+":"+a.State)
+		}
+		return ns
+	}
+	if got := strings.Join(names(), ","); strings.Contains(got, "cox-builder-1") {
+		t.Fatalf("before: %s", got)
+	}
+	os.WriteFile(cfg, full, 0o644)
+	later := time.Now().Add(time.Minute)
+	os.Chtimes(cfg, later, later)
+	if got := strings.Join(names(), ","); !strings.Contains(got, "cox-builder-1:remote") {
+		t.Fatalf("after the edit: %s", got)
+	}
+	os.WriteFile(cfg, []byte("[team]\nnot valid"), 0o644)
+	os.Chtimes(cfg, later.Add(time.Minute), later.Add(time.Minute))
+	if got := strings.Join(names(), ","); !strings.Contains(got, "cox-builder-1:remote") {
+		t.Fatalf("a broken edit keeps the last good config: %s", got)
+	}
+	if s, _ := b.Load(); !strings.Contains(s.ConfigErr, "aw.toml") {
+		t.Fatalf("ConfigErr: %q", s.ConfigErr)
+	}
+}
