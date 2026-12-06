@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"agent-watch/internal/agent"
+	"agent-watch/internal/mail"
 	"agent-watch/internal/tmux"
 	"agent-watch/internal/watch"
 )
@@ -86,6 +87,51 @@ func downCmd(d Deps) *cobra.Command {
 				fmt.Fprintf(cmd.OutOrStdout(), "stopped: %s\n", strings.Join(stopped, ", "))
 			}
 			return err
+		},
+	}
+}
+
+func restartCmd(d Deps) *cobra.Command {
+	return &cobra.Command{
+		Use:   "restart [agent...]",
+		Short: "Stop and start the team (or the named agents), leaving the watcher running",
+		Long: "Stop and start the team (or the named agents). Stopped agents are started. The watcher\n" +
+			"and its session (where aw tui may be running) are left alone. Only the human can restart.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			p, err := d.load()
+			if err != nil {
+				return err
+			}
+			if me, err := d.me(p); err != nil {
+				return err
+			} else if me != mail.Human {
+				return fmt.Errorf("only the human can restart agents (you are %s)", me)
+			}
+			names := args
+			if len(names) == 0 {
+				for _, a := range p.Config.Agents {
+					names = append(names, a.Name)
+				}
+			}
+			for _, n := range names { // check every name before touching anything
+				if _, ok := p.Config.Agent(n); !ok {
+					return fmt.Errorf("no agent %q in config", n)
+				}
+			}
+			// D34: one agent that can't start doesn't stop the others.
+			var done []string
+			var errs []error
+			for _, n := range names {
+				if err := p.Manager.Restart(n); err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", n, err))
+				} else {
+					done = append(done, n)
+				}
+			}
+			if len(done) > 0 {
+				fmt.Fprintf(cmd.OutOrStdout(), "restarted: %s\n", strings.Join(done, ", "))
+			}
+			return errors.Join(errs...)
 		},
 	}
 }

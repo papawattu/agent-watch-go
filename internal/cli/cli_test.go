@@ -421,3 +421,39 @@ func TestSendRespectsAllowFrom(t *testing.T) {
 	e.fails("builder-1", "does not accept", "mail", "send", "product-owner", "-s", "hi", "-m", "x")
 	e.run("orchestrator", "mail", "send", "product-owner", "-s", "hi", "-m", "x")
 }
+
+// aw restart: agents are stopped and started again; the watcher (and anything else in its
+// session, such as the TUI) is left alone.
+func TestRestart(t *testing.T) {
+	e := initialised(t)
+	os.WriteFile(filepath.Join(e.root, ".aw", "aw.toml"), []byte("[team]\norchestrator = 1\narchitect = 1\ndevops = 1\n"), 0o644)
+	e.run("", "up")
+	if !e.tmux.HasSession("aw-watcher") {
+		t.Fatal("no watcher to protect")
+	}
+	n := len(e.tmux.Created)
+	e.fails("", "ghost", "restart", "devops", "ghost")
+	if len(e.tmux.Created) != n || !e.tmux.HasSession("aw-devops") {
+		t.Fatal("an unknown name must restart nothing")
+	}
+	e.fails("orchestrator", "human", "restart")
+	if out := e.run("", "restart", "devops"); !strings.Contains(out, "restarted: devops") || len(e.tmux.Created) != n+1 {
+		t.Fatalf("restart devops: %q (created %d, want %d)", out, len(e.tmux.Created), n+1)
+	}
+	if got := e.tmux.Created[len(e.tmux.Created)-1].Name; got != "aw-devops" {
+		t.Fatalf("restarted %s", got)
+	}
+	e.tmux.Kill("aw-architect") // a stopped agent is started
+	out := e.run("", "restart")
+	if !strings.Contains(out, "restarted: architect, devops, orchestrator") || len(e.tmux.Created) != n+4 {
+		t.Fatalf("restart all: %q (created %d)", out, len(e.tmux.Created)-n)
+	}
+	for _, c := range e.tmux.Created[n:] {
+		if c.Name == "aw-watcher" {
+			t.Fatal("restart touched the watcher")
+		}
+	}
+	if !e.tmux.HasSession("aw-watcher") {
+		t.Fatal("restart killed the watcher")
+	}
+}

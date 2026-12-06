@@ -50,6 +50,7 @@ aw watch --once       # one watcher pass: restart crashed agents, start new sess
                       #   (timings in [settings]: idle_after, remind_after, max_reminders, busy_stall,
                       #   stall_check, waiting_alert, task_stale; spec: docs/specs/keep-agents-working.md)
 aw down               # stop the team and the watcher
+aw restart [agent...] # stop and start the team or named agents; the watcher (and a TUI in its session) keeps running
 ```
 
 Each agent gets an **agent-watch skill** (how to use `aw`: mail, tasks, hand-offs, with only the

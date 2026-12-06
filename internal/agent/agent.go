@@ -737,6 +737,20 @@ func (m *Manager) EnsureWatcher(cmd string) (bool, error) {
 }
 
 // StopWatcher kills the watcher session if there is one, reporting whether it did.
+// Restart stops the agent's session if it has one and starts it again. The watcher is never
+// touched, so a TUI in the watcher's session survives.
+func (m *Manager) Restart(name string) error {
+	if _, ok := m.Config.Agent(name); !ok {
+		return fmt.Errorf("no agent %q in config", name)
+	}
+	if m.Tmux.HasSession(tmux.SessionName(name)) {
+		if err := m.Stop(name); err != nil {
+			return err
+		}
+	}
+	return m.Spawn(name)
+}
+
 func (m *Manager) StopWatcher() (bool, error) {
 	if !m.Tmux.HasSession(tmux.WatcherSession) {
 		return false, nil

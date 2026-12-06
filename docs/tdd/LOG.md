@@ -2241,3 +2241,19 @@ The qa persona says to `git pull`, but `aw/qa/base` has no upstream, so that com
 ### Known limitations
 - **A project whose `.aw/personas/qa.md` was copied by `aw init` keeps the old `git pull` line** until it's edited (`e` on `:personas`).
 - **Watcher sync output goes only to `aw watch`'s pane.** Nothing is mailed, because a skip there means qa is busy, and the next merge's mail says it anyway.
+
+---
+
+## `aw restart` (asked for, 2026-12-06)
+
+The human restarted coxswain by killing each agent's tmux session. `aw down` would have killed the `aw-watcher` session, and the TUI in its window 1 with it.
+
+- **D92:**
+  - `aw restart [agent...]` stops and starts the named agents, or every configured agent. Stopped agents are started too.
+  - The watcher's session is never touched.
+  - Every name is checked before anything is stopped.
+  - One failure doesn't stop the others (D34).
+  - Only the human can run it: an agent's `aw restart` with no names would kill its own turn.
+  - `Manager.Restart` now holds the stop-then-spawn logic that the TUI's `r` used, so both share it.
+- **Red:** `unknown command "restart"`, an assertion in the test.
+- **Mutations:** all three caught: the name pre-check, the human check (rewritten to compile, rule 43), and stop-first.

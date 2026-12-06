@@ -167,17 +167,7 @@ func (b *tuiBackend) Kill(name string) error {
 }
 
 // Restart is kill then spawn (D23); a stopped agent is just started.
-func (b *tuiBackend) Restart(name string) error {
-	if _, ok := b.p.Config.Agent(name); !ok {
-		return fmt.Errorf("no agent %q in config", name)
-	}
-	if b.p.Tmux.HasSession(tmux.SessionName(name)) {
-		if err := b.p.Manager.Stop(name); err != nil {
-			return err
-		}
-	}
-	return b.p.Manager.Spawn(name)
-}
+func (b *tuiBackend) Restart(name string) error { return b.p.Manager.Restart(name) }
 
 func (b *tuiBackend) Attach(name string) (*exec.Cmd, error) {
 	argv, err := attachArgv(b.d, b.p, name)
