@@ -534,6 +534,17 @@ func (b *Board) apply(t *Task, by, kind, note string) error {
 	return nil
 }
 
+// SetBranch records the branch a task's work is on, without moving it (a remote agent's
+// branch is known only once coxswain delivers it, D116).
+func (b *Board) SetBranch(by, id, branch string) error {
+	_, err := b.update(id, func(t *Task) error {
+		t.Branch = branch
+		b.record(t, by, t.State, "branch "+branch) // an event, so the change is saved
+		return nil
+	}, nil)
+	return err
+}
+
 // Block moves a task to blocked, remembering where it was.
 func (b *Board) Block(by, id, note string) (*Task, error) {
 	return b.update(id, func(t *Task) error { return b.apply(t, by, "blocked", note) }, nil)

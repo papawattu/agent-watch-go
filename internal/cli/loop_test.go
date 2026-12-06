@@ -270,6 +270,22 @@ func TestWatchDispatches(t *testing.T) {
 	if !created {
 		t.Fatalf("no kubectl create in %q", e.ran)
 	}
+
+	// C2 (cycle 26): the Loop delivers; the next pass fetches its branch and asks for review.
+	const br = "aw/cox-builder-1/cox-builder-1-t-1-1-0123abcd"
+	e.git(e.root, "push", "-q", "cox", "main:refs/heads/"+br)
+	e.cluster["kubectl --context kc get loops.coxswain.wattu.com -n aw-cox -o json"] = []byte(`{"items":[{"metadata":{"name":"cox-builder-1-t-1-1","namespace":"aw-cox",
+		"labels":{"agent-watch/task":"T-1","agent-watch/agent":"cox-builder-1"}},
+		"status":{"phase":"Succeeded","delivery":{"branch":"` + br + `","prURL":"https://github.com/o/r/pull/9"},
+		"conditions":[{"type":"Delivered","status":"True","reason":"PullRequestOpened"}]}}]}`)
+	e.clk = e.clk.Add(time.Minute)
+	out = e.run("", "watch", "--once")
+	if !strings.Contains(out, "T-1: review-request (from its coxswain Loop)") || taskState(t, e, "T-1") != "in-review" {
+		t.Fatalf("delivered: %s / %s", out, taskState(t, e, "T-1"))
+	}
+	if !strings.Contains(e.run("", "task", "show", "T-1"), "Branch: "+br) {
+		t.Fatal("no branch on T-1")
+	}
 }
 
 // The TUI picks up aw.toml edits on its next refresh: a remote agent added while it runs

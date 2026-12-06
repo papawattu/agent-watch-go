@@ -46,10 +46,11 @@ func (p *project) watcher(d Deps) *watch.Watcher {
 	if cx, err := d.cox(p); err == nil { // D101
 		w.Loops, w.LoopAlerts, w.LoopPoll = cx.List, p.Config.Coxswain.Alert, p.Config.Coxswain.Poll.D
 		if p.hasRemote() {
-			disp := &remote.Dispatcher{Config: p.Config, Root: p.Root, Home: p.Home, Project: p.Config.Settings.Project, Tasks: p.Tasks, Client: cx}
-			w.Remote = func(ls []coxswain.Loop) ([]string, map[string]string) {
+			disp := &remote.Dispatcher{Config: p.Config, Root: p.Root, Home: p.Home, Project: p.Config.Settings.Project,
+				Tasks: p.Tasks, Mail: p.Store, ReportTo: p.holders("task.manage"), Client: cx}
+			w.Remote = func(ls []coxswain.Loop) ([]string, []string, map[string]string) {
 				r := disp.Pass(ls)
-				return r.Dispatched, r.Problems
+				return r.Dispatched, r.Moved, r.Problems
 			}
 		}
 	}
@@ -90,6 +91,10 @@ func printReport(w io.Writer, r watch.Report) {
 	for _, x := range r.Dispatched {
 		id, loop, _ := strings.Cut(x, " ")
 		fmt.Fprintf(w, "dispatched %s to %s\n", id, loop)
+	}
+	for _, x := range r.RemoteMoved {
+		id, kind, _ := strings.Cut(x, " ")
+		fmt.Fprintf(w, "%s: %s (from its coxswain Loop)\n", id, kind)
 	}
 	for _, id := range sortedKeys(r.NotDispatched) {
 		fmt.Fprintf(w, "not dispatched %s: %s\n", id, r.NotDispatched[id])

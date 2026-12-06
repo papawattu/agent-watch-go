@@ -11,11 +11,12 @@ import (
 
 	"agent-watch/internal/config"
 	"agent-watch/internal/coxswain"
+	"agent-watch/internal/mail"
 	"agent-watch/internal/persona"
 	"agent-watch/internal/task"
 )
 
-const team = "[settings]\nproject = \"acme\"\n[team]\norchestrator = 1\nbuilder = 1\n" +
+const team = "[settings]\nproject = \"acme\"\n[team]\norchestrator = 1\nbuilder = 1\nreviewer = 1\n" +
 	"[[agent]]\nname = \"cox-builder-1\"\npersona = \"builder\"\nruntime = \"coxswain\"\n" +
 	"[coxswain]\ncontext = \"kc\"\nnamespaces = [\"aw-cox\"]\nrepo = \"https://github.com/o/r.git\"\ngit_remote = \"cox\"\ngit_secret = \"git-cred\"\n"
 
@@ -88,8 +89,15 @@ func setup(t *testing.T, withTemplate bool) *fx {
 	f := &fx{t: t, root: root, bare: bare, clk: time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)}
 	now := func() time.Time { f.clk = f.clk.Add(time.Second); return f.clk }
 	x := cfg.Coxswain
-	f.d = &Dispatcher{Config: cfg, Root: root, Home: home, Project: "acme",
-		Tasks:  &task.Board{Dir: filepath.Join(home, "tasks"), Now: now, Can: func(string, string) bool { return true }},
+	tasks := &task.Board{Dir: filepath.Join(home, "tasks"), Now: now, Can: func(string, string) bool { return true }}
+	store := &mail.Store{Root: filepath.Join(home, "mail"), Now: now, Directory: cfg.Directory(),
+		Guard: func(m *mail.Message, deliver func() error) error {
+			if m.Task == "" {
+				return deliver()
+			}
+			return tasks.OnMail(m.From, m.Task, m.Kind, m.Subject, deliver)
+		}}
+	f.d = &Dispatcher{Config: cfg, Root: root, Home: home, Project: "acme", Tasks: tasks, Mail: store, ReportTo: []string{"orchestrator"},
 		Client: &coxswain.Client{Context: x.Context, Namespaces: x.Namespaces, KubectlBin: "kubectl", CoxBin: "kubectl-cox", Run: f}}
 	return f
 }
@@ -204,7 +212,7 @@ func TestDispatch(t *testing.T) {
 		t.Fatalf("checks: %v", checks)
 	}
 	got := f.state(tk.ID)
-	if got.State != task.InProgress || got.Branch != "aw/cox-builder-1/cox-builder-1-t-1-1" || got.History[len(got.History)-1].By != "cox-builder-1" {
+	if got.State != task.InProgress || got.Branch != "" || got.History[len(got.History)-1].By != "cox-builder-1" {
 		t.Fatalf("task: %s %s %+v", got.State, got.Branch, got.History[len(got.History)-1])
 	}
 }
@@ -284,5 +292,140 @@ func TestDispatchNextRound(t *testing.T) {
 	}
 	if res := g.d.Pass(nil); len(res.Dispatched)+len(res.Problems) != 0 || len(g.ran) != 0 {
 		t.Fatalf("in progress: %+v %q", res, g.ran)
+	}
+}
+
+// deliver makes the remote hold a delivered branch one commit past main, as a Loop's deliver
+// Job would, and returns the Loop as listed.
+func (f *fx) deliver(name, id, branch string) coxswain.Loop {
+	f.t.Helper()
+	tmp := f.t.TempDir()
+	git(f.t, tmp, "clone", "-q", f.bare, ".")
+	git(f.t, tmp, "checkout", "-q", "-B", "work", "origin/aw/cox-builder-1/"+id+"-base")
+	os.WriteFile(filepath.Join(tmp, name+".txt"), []byte(name+"\n"), 0o644)
+	git(f.t, tmp, "add", ".")
+	git(f.t, tmp, "commit", "-q", "-m", name)
+	git(f.t, tmp, "push", "-q", "origin", "HEAD:refs/heads/"+branch)
+	l := active(name, "cox-builder-1", id, "Succeeded")
+	l.Delivered, l.Branch, l.PR, l.Judge = true, branch, "https://github.com/o/r/pull/7", "all checks pass"
+	return l
+}
+
+func (f *fx) inbox(box, kind string) []*mail.Message {
+	f.t.Helper()
+	es, err := f.d.Mail.List(box, false)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var out []*mail.Message
+	for _, e := range es {
+		if e.Message.Kind == kind {
+			out = append(out, e.Message)
+		}
+	}
+	return out
+}
+
+// E1 (D116, D117)
+func TestDelivered(t *testing.T) {
+	f := setup(t, true)
+	f.task("Add a flag", "Make --x work.", "cox-builder-1")
+	f.d.Pass(nil)
+	const br = "aw/cox-builder-1/cox-builder-1-t-1-1-0123abcd"
+	l := f.deliver("cox-builder-1-t-1-1", "T-1", br)
+	res := f.d.Pass([]coxswain.Loop{l})
+	if len(res.Problems) != 0 || strings.Join(res.Moved, ",") != "T-1 review-request" {
+		t.Fatalf("pass: %+v", res)
+	}
+	if got, want := git(t, f.root, "rev-parse", br), git(t, f.bare, "rev-parse", br); got != want {
+		t.Fatalf("local %s, remote %s", got, want)
+	}
+	tk := f.state("T-1")
+	if tk.State != task.InReview || tk.Branch != br {
+		t.Fatalf("task: %s %q", tk.State, tk.Branch)
+	}
+	ms := f.inbox("reviewer", "review-request")
+	if len(ms) != 1 || ms[0].From != "cox-builder-1" || ms[0].Task != "T-1" {
+		t.Fatalf("review-request: %+v", ms)
+	}
+	for _, want := range []string{br, "https://github.com/o/r/pull/7", "all checks pass", "cox-builder-1-t-1-1"} {
+		if !strings.Contains(ms[0].Body, want) {
+			t.Errorf("body lacks %q:\n%s", want, ms[0].Body)
+		}
+	}
+	if res := f.d.Pass([]coxswain.Loop{l}); len(res.Moved)+len(res.Problems) != 0 || len(f.inbox("reviewer", "review-request")) != 1 {
+		t.Fatalf("again: %+v", res)
+	}
+}
+
+// E2 (D118)
+func TestFailed(t *testing.T) {
+	f := setup(t, true)
+	f.task("Add a flag", "", "cox-builder-1")
+	f.d.Pass(nil)
+	l := active("cox-builder-1-t-1-1", "cox-builder-1", "T-1", "Failed")
+	l.FailedReason = "SandboxFailed"
+	res := f.d.Pass([]coxswain.Loop{l})
+	if strings.Join(res.Moved, ",") != "T-1 blocked" || f.state("T-1").State != task.Blocked {
+		t.Fatalf("pass: %+v, %s", res, f.state("T-1").State)
+	}
+	ms := f.inbox("orchestrator", "blocked")
+	if len(ms) != 1 || ms[0].From != "cox-builder-1" || !strings.Contains(ms[0].Body, "SandboxFailed") || !strings.Contains(ms[0].Body, "aw loop retry cox-builder-1-t-1-1") {
+		t.Fatalf("blocked mail: %+v", ms)
+	}
+}
+
+// E3 (D119)
+func TestChangesRequestedForks(t *testing.T) {
+	f := setup(t, true)
+	f.task("Add a flag", "Make --x work.", "cox-builder-1")
+	f.d.Pass(nil)
+	base := git(t, f.bare, "rev-parse", "aw/cox-builder-1/T-1-base")
+	const br1 = "aw/cox-builder-1/cox-builder-1-t-1-1-0123abcd"
+	l1 := f.deliver("cox-builder-1-t-1-1", "T-1", br1)
+	f.d.Pass([]coxswain.Loop{l1})
+	if _, err := f.d.Mail.Send(&mail.Message{From: "reviewer", To: []string{"cox-builder-1"}, Kind: "changes-requested", Task: "T-1",
+		Subject: "T-1: changes", Body: "Rename the flag to --y."}); err != nil {
+		t.Fatal(err)
+	}
+	res := f.d.Pass([]coxswain.Loop{l1})
+	if strings.Join(res.Dispatched, ",") != "T-1 cox-builder-1-t-1-2" {
+		t.Fatalf("fork: %+v", res)
+	}
+	m := f.manifest("cox-builder-1-t-1-2")
+	goal, _ := dig(m, "spec", "goal").(string)
+	if dig(m, "spec", "workspace", "ref") != br1 || !strings.Contains(goal, "Make --x work.") ||
+		!strings.Contains(goal, "Review feedback to address:\n\nRename the flag to --y.") {
+		t.Fatalf("ref %v, goal %q", dig(m, "spec", "workspace", "ref"), goal)
+	}
+	if got := git(t, f.bare, "rev-parse", "aw/cox-builder-1/T-1-base"); got != base || f.state("T-1").State != task.InProgress {
+		t.Fatalf("base moved or task %s", f.state("T-1").State)
+	}
+
+	// Round 2 delivers; more changes: round 3 gets the newest feedback only.
+	const br2 = "aw/cox-builder-1/cox-builder-1-t-1-2-4567cdef"
+	l2 := f.deliver("cox-builder-1-t-1-2", "T-1", br2)
+	f.d.Pass([]coxswain.Loop{l1, l2})
+	f.d.Mail.Send(&mail.Message{From: "reviewer", To: []string{"cox-builder-1"}, Kind: "changes-requested", Task: "T-1", Subject: "again", Body: "Add a test."})
+	if res = f.d.Pass([]coxswain.Loop{l1, l2}); strings.Join(res.Dispatched, ",") != "T-1 cox-builder-1-t-1-3" {
+		t.Fatalf("round 3: %+v", res)
+	}
+	m = f.manifest("cox-builder-1-t-1-3")
+	goal, _ = dig(m, "spec", "goal").(string)
+	if dig(m, "spec", "workspace", "ref") != br2 || !strings.Contains(goal, "Add a test.") || strings.Contains(goal, "Rename the flag") {
+		t.Fatalf("round 3: ref %v, goal %q", dig(m, "spec", "workspace", "ref"), goal)
+	}
+
+	// After max_rounds (2) forks, more changes block the task instead.
+	const br3 = "aw/cox-builder-1/cox-builder-1-t-1-3-89abef01"
+	l3 := f.deliver("cox-builder-1-t-1-3", "T-1", br3)
+	f.d.Pass([]coxswain.Loop{l1, l2, l3})
+	f.d.Mail.Send(&mail.Message{From: "reviewer", To: []string{"cox-builder-1"}, Kind: "changes-requested", Task: "T-1", Subject: "again", Body: "More."})
+	res = f.d.Pass([]coxswain.Loop{l1, l2, l3})
+	if len(res.Dispatched) != 0 || strings.Join(res.Moved, ",") != "T-1 blocked" || f.state("T-1").State != task.Blocked {
+		t.Fatalf("max_rounds: %+v %s", res, f.state("T-1").State)
+	}
+	if ms := f.inbox("orchestrator", "blocked"); len(ms) != 1 || !strings.Contains(ms[0].Body, "max_rounds is 2") {
+		t.Fatalf("blocked mail: %+v", ms)
 	}
 }

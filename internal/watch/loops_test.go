@@ -206,7 +206,8 @@ func TestRemoteDispatchReport(t *testing.T) {
 	fx, _ := loopFixture(t)
 	problems := map[string]string{"T-1": "no Loop template .aw/loops/builder.yaml"}
 	var dispatched []string
-	fx.w.Remote = func([]coxswain.Loop) ([]string, map[string]string) { return dispatched, problems }
+	var moved []string
+	fx.w.Remote = func([]coxswain.Loop) ([]string, []string, map[string]string) { return dispatched, moved, problems }
 	fx.tick()
 	if ms := human(fx, "T-1"); len(ms) != 1 || !strings.Contains(ms[0].Body, "no Loop template") {
 		t.Fatalf("problem mail: %+v", ms)
@@ -216,10 +217,10 @@ func TestRemoteDispatchReport(t *testing.T) {
 	if ms := human(fx, "T-1"); len(ms) != 1 {
 		t.Fatalf("mailed again: %d", len(ms))
 	}
-	problems, dispatched = map[string]string{}, []string{"T-1 cox-builder-1-t-1-1"}
+	problems, dispatched, moved = map[string]string{}, []string{"T-1 cox-builder-1-t-1-1"}, []string{"T-2 review-request"}
 	fx.clk.t = fx.clk.t.Add(time.Minute)
-	if r := fx.tick(); strings.Join(r.Dispatched, ",") != "T-1 cox-builder-1-t-1-1" {
-		t.Fatalf("dispatched: %+v", r.Dispatched)
+	if r := fx.tick(); strings.Join(r.Dispatched, ",") != "T-1 cox-builder-1-t-1-1" || strings.Join(r.RemoteMoved, ",") != "T-2 review-request" {
+		t.Fatalf("dispatched: %+v %+v", r.Dispatched, r.RemoteMoved)
 	}
 	problems = map[string]string{"T-1": "no Loop template .aw/loops/builder.yaml"}
 	fx.clk.t = fx.clk.t.Add(time.Minute)

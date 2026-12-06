@@ -73,7 +73,7 @@ type Watcher struct {
 	LoopAlerts []string
 	LoopPoll   time.Duration
 	// Remote dispatches remote agents' tasks after each Loop poll (D109); nil = none.
-	Remote func(loops []coxswain.Loop) (dispatched []string, problems map[string]string)
+	Remote func(loops []coxswain.Loop) (dispatched, moved []string, problems map[string]string)
 }
 
 // Alert is a stuck agent the watcher has told the human about (D53).
@@ -119,6 +119,7 @@ var (
 type Report struct {
 	LoopEvents    []string            // Loop events mailed this pass (D103)
 	Dispatched    []string            // "T-n loop-name" per task dispatched to a remote agent (D109)
+	RemoteMoved   []string            // "T-n <kind>" per task move sent as a remote agent (D117-D119)
 	NotDispatched map[string]string   // remote agents' tasks that couldn't be dispatched, and why (D111)
 	LoopsDown     string              // a new coxswain outage, reported once (D103)
 	Synced        map[string]string   // qa worktrees moved (the commit) or newly skipped ("skipped: why") (D90)
@@ -1076,8 +1077,9 @@ func (w *Watcher) remote(st *state, ls []coxswain.Loop, r *Report) error {
 	if w.Remote == nil {
 		return nil
 	}
-	dispatched, problems := w.Remote(ls)
+	dispatched, moved, problems := w.Remote(ls)
 	r.Dispatched = append(r.Dispatched, dispatched...)
+	r.RemoteMoved = append(r.RemoteMoved, moved...)
 	r.NotDispatched = problems
 	var now []string
 	for _, id := range slices.Sorted(maps.Keys(problems)) {

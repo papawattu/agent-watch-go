@@ -17,6 +17,7 @@ import (
 
 	"agent-watch/internal/config"
 	"agent-watch/internal/coxswain"
+	"agent-watch/internal/mail"
 	"agent-watch/internal/task"
 )
 
@@ -31,19 +32,22 @@ type Dispatcher struct {
 	Config              *config.Config
 	Root, Home, Project string
 	Tasks               *task.Board
+	Mail                *mail.Store
+	ReportTo            []string // who hears that a task is blocked (the task.manage holders)
 	Client              *coxswain.Client
 }
 
 // Result is what one Pass did: "T-n loop-name" per dispatch, and problems by task.
 type Result struct {
 	Dispatched []string
+	Moved      []string // "T-n <kind>" per task move sent as its agent (D117-D119)
 	Problems   map[string]string
 }
 
 func finished(phase string) bool { return phase == "Succeeded" || phase == "Failed" }
 
-// Pass dispatches each remote agent's assigned tasks, in ID order, while it has fewer than
-// max_loops active Loops (D109).
+// Pass moves remote agents' tasks along with their Loops (D116-D119), then dispatches their
+// assigned tasks, in ID order, while each has fewer than max_loops active Loops (D109).
 func (d *Dispatcher) Pass(loops []coxswain.Loop) Result {
 	res := Result{Problems: map[string]string{}}
 	x := d.Config.Coxswain
@@ -51,12 +55,17 @@ func (d *Dispatcher) Pass(loops []coxswain.Loop) Result {
 		return res
 	}
 	active, rounds := map[string]int{}, map[string]int{}
+	current := map[string]coxswain.Loop{} // agent/task -> the Loop of its highest round (D116)
 	for _, l := range loops {
 		a := l.Labels[coxswain.AgentLabel]
 		if a == "" {
 			continue
 		}
-		rounds[a+"/"+l.Labels[TaskLabel]]++
+		key := a + "/" + l.Labels[TaskLabel]
+		rounds[key]++
+		if c, ok := current[key]; !ok || round(l.Name) > round(c.Name) {
+			current[key] = l
+		}
 		if !finished(l.Phase) {
 			active[a]++
 		}
@@ -68,18 +77,121 @@ func (d *Dispatcher) Pass(loops []coxswain.Loop) Result {
 	}
 	for _, t := range tasks {
 		a, ok := d.Config.Agent(t.Owner)
-		if !ok || !a.Remote() || t.State != task.Assigned || active[a.Name] >= x.MaxLoops {
+		if !ok || !a.Remote() {
 			continue
 		}
-		name := strings.ToLower(fmt.Sprintf("%s-%s-%d", a.Name, t.ID, rounds[a.Name+"/"+t.ID]+1))
-		if _, err := d.Tasks.Start(a.Name, t.ID, func(t *task.Task) error { return d.dispatch(*a, t, name) }); err != nil {
+		key := a.Name + "/" + t.ID
+		l, has := current[key]
+		var kind string
+		var err error
+		switch {
+		case t.State == task.InProgress && has && l.Delivered:
+			kind, err = "review-request", d.delivered(*a, t, l)
+		case t.State == task.InProgress && has && l.Phase == "Failed":
+			kind, err = "blocked", d.failed(*a, t, l)
+		case t.State == task.ChangesRequested && has && finished(l.Phase) && rounds[key]-1 >= x.MaxRounds:
+			kind, err = "blocked", d.block(*a, t, fmt.Sprintf("changes requested after %d review round(s); max_rounds is %d, so a person should look at it", rounds[key]-1, x.MaxRounds))
+		case (t.State == task.Assigned || t.State == task.ChangesRequested && has && finished(l.Phase)) && active[a.Name] < x.MaxLoops:
+			name := strings.ToLower(fmt.Sprintf("%s-%s-%d", a.Name, t.ID, rounds[key]+1))
+			if _, err := d.Tasks.Start(a.Name, t.ID, func(t *task.Task) error { return d.dispatch(*a, t, name) }); err != nil {
+				res.Problems[t.ID] = err.Error()
+				continue
+			}
+			active[a.Name]++
+			res.Dispatched = append(res.Dispatched, t.ID+" "+name)
+			continue
+		default:
+			continue
+		}
+		if err != nil {
 			res.Problems[t.ID] = err.Error()
 			continue
 		}
-		active[a.Name]++
-		res.Dispatched = append(res.Dispatched, t.ID+" "+name)
+		res.Moved = append(res.Moved, t.ID+" "+kind)
 	}
 	return res
+}
+
+// round is the n of a Loop named <agent>-<task>-<n> (0 if it has none).
+func round(name string) int {
+	n := 0
+	if i := strings.LastIndex(name, "-"); i >= 0 {
+		fmt.Sscanf(name[i+1:], "%d", &n)
+	}
+	return n
+}
+
+// delivered fetches the Loop's branch, records it on the task and asks for review as the
+// agent (D117).
+func (d *Dispatcher) delivered(a config.Agent, t *task.Task, l coxswain.Loop) error {
+	if t.Reviewer == "" {
+		return fmt.Errorf("Loop %s delivered %s, but %s has no reviewer: assign one (aw task assign %s %s --reviewer <agent>)", l.Name, l.Branch, t.ID, t.ID, a.Name)
+	}
+	if l.Branch == "" {
+		return fmt.Errorf("Loop %s is Delivered but names no branch", l.Name)
+	}
+	if _, err := runGit(d.Root, "fetch", "-q", d.Config.Coxswain.GitRemote, "+refs/heads/"+l.Branch+":refs/heads/"+l.Branch); err != nil {
+		return err
+	}
+	if err := d.Tasks.SetBranch(a.Name, t.ID, l.Branch); err != nil {
+		return err
+	}
+	body := fmt.Sprintf("%s is ready for review on branch %s (delivered by coxswain Loop %s).\n", t.ID, l.Branch, l.Name)
+	if l.PR != "" {
+		body += "\nPull request: " + l.PR + "\n"
+	}
+	if l.Judge != "" {
+		body += "\nThe Loop's judge said:\n\n" + l.Judge + "\n"
+	}
+	body += "\nCheck it out with: aw review checkout " + t.ID + "\n"
+	_, err := d.Mail.Send(&mail.Message{From: a.Name, To: []string{t.Reviewer}, Kind: "review-request", Task: t.ID,
+		Subject: "Review " + t.ID + ": " + t.Title, Body: body})
+	return err
+}
+
+// failed blocks the task with the Loop's reason (D118).
+func (d *Dispatcher) failed(a config.Agent, t *task.Task, l coxswain.Loop) error {
+	why := l.FailedReason
+	if why == "" {
+		why = "Failed"
+	}
+	msg := fmt.Sprintf("coxswain Loop %s failed: %s", l.Name, why)
+	if l.Blocked != "" {
+		msg += " (" + l.Blocked + ")"
+	}
+	if l.FailedReason == "SandboxFailed" {
+		msg += fmt.Sprintf(". It can be retried: the human runs `aw loop retry %s` (or r in :loops), then unblocks %s", l.Name, t.ID)
+	}
+	return d.block(a, t, msg)
+}
+
+// block sends blocked about the task, as its agent, to the task managers.
+func (d *Dispatcher) block(a config.Agent, t *task.Task, why string) error {
+	to := d.ReportTo
+	if len(to) == 0 {
+		to = []string{mail.Human}
+	}
+	_, err := d.Mail.Send(&mail.Message{From: a.Name, To: to, Kind: "blocked", Task: t.ID,
+		Subject: t.ID + " blocked: " + t.Title, Body: why + "\n"})
+	return err
+}
+
+// feedback is the body of the latest changes-requested mail about the task in the agent's box.
+func (d *Dispatcher) feedback(agent, id string) string {
+	es, err := d.Mail.List(agent, false)
+	if err != nil {
+		return ""
+	}
+	var best *mail.Message
+	for _, e := range es {
+		if m := e.Message; m.Kind == "changes-requested" && m.Task == id && (best == nil || m.Date.After(best.Date)) {
+			best = m
+		}
+	}
+	if best == nil {
+		return ""
+	}
+	return strings.TrimSpace(best.Body)
 }
 
 // dispatch pushes the task's base and creates its Loop (D110); any error leaves the task assigned.
@@ -100,15 +212,22 @@ func (d *Dispatcher) dispatch(a config.Agent, t *task.Task, name string) error {
 		return fmt.Errorf("%s: %w", rel, err)
 	}
 	integ := d.Config.Settings.IntegrationBranch
-	head, err := runGit(d.Root, "rev-parse", "--verify", integ+"^{commit}")
-	if err != nil {
-		return err
-	}
-	base := "aw/" + a.Name + "/" + t.ID + "-base"
-	if _, err := runGit(d.Root, "push", "-q", "--force", x.GitRemote, head+":refs/heads/"+base); err != nil {
-		return err
-	}
 	goal, checks := splitChecks(t.Body)
+	base := t.Branch // D119: a fork builds on the delivered branch
+	if t.State == task.ChangesRequested && base != "" {
+		if fb := d.feedback(a.Name, t.ID); fb != "" {
+			goal = strings.TrimSpace(goal) + "\n\nReview feedback to address:\n\n" + fb
+		}
+	} else {
+		head, err := runGit(d.Root, "rev-parse", "--verify", integ+"^{commit}")
+		if err != nil {
+			return err
+		}
+		base = "aw/" + a.Name + "/" + t.ID + "-base"
+		if _, err := runGit(d.Root, "push", "-q", "--force", x.GitRemote, head+":refs/heads/"+base); err != nil {
+			return err
+		}
+	}
 	set(m, "coxswain.wattu.com/v1alpha1", "apiVersion")
 	set(m, "Loop", "kind")
 	set(m, name, "metadata", "name")
@@ -143,7 +262,6 @@ func (d *Dispatcher) dispatch(a config.Agent, t *task.Task, name string) error {
 	if _, err := d.Client.Create(x.Namespaces[0], path); err != nil {
 		return fmt.Errorf("creating Loop %s: %w", name, err)
 	}
-	t.Branch = "aw/" + a.Name + "/" + name
 	return nil
 }
 

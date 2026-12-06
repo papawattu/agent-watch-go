@@ -2578,3 +2578,48 @@ Spec D-B3. Target: the homelab cluster (context `default`, namespace `aw-coxswai
   - A config that fails to load keeps the last good one, and the footer shows "aw.toml not reloaded: <error>".
 - **Tests.** TestAgentTasks went red on its first assertion, and TestTUIBackendReloadsConfig red on "after the edit". TestTasksView's old `Tasks(/builder-1)` title was updated to the new one.
 - **Mutants:** reviews, scoped, empty, reload, swap and cfgerr are all caught.
+
+---
+
+## Cycle 26: coxswain phase B, part 3: Loop results become task moves (D-B4, D-B5)
+
+### Decisions made while planning
+- **D116 The current Loop** for a remote agent's task is the one with the highest round, among the Loops labelled for that agent and task.
+  - coxswain names the delivery branch `<prefix><loop>-<uid[:8]>` (`deliverBranchName`), so aw learns the branch from `status.delivery.branch` and never guesses it.
+  - Dispatch now leaves `task.Branch` alone. Round 1 has no branch until delivery; a fork keeps the branch it was forked from.
+- **D117 Delivered** (the current Loop has Delivered=True and the task is in-progress):
+  1. aw fetches `+<branch>:<branch>` from `git_remote`.
+  2. It sets `task.Branch`.
+  3. It sends `review-request` from the agent to the task's reviewer, through the mail store, so the task guard moves the task to in-review. The body names the branch, the PR, the Loop and the judge summary.
+  - A task with no reviewer is a problem, and isn't moved.
+- **D118 Failed** (the current Loop is Failed and the task is in-progress): the agent sends `blocked` to the task.manage holders (the orchestrator), with the reason.
+  - A `SandboxFailed` reason also names `aw loop retry <loop>` for the human.
+- **D119 Changes requested** (the task is in changes-requested and the current Loop has finished): if the task has had fewer than `max_rounds` forks, the next round is dispatched:
+  - `workspace.ref` is the task's branch (the delivered one), and no base is pushed;
+  - the goal is the task's goal, then "Review feedback to address:", then the body of the latest `changes-requested` mail in the agent's mailbox.
+
+  Otherwise the agent sends `blocked` to the orchestrator: "changes requested after N review round(s); max_rounds is N".
+- **Repeats:** the task's state does the deduplication. Each move takes the task out of the state that triggered it.
+
+### Plan (a real bare remote; mail through a store whose guard moves tasks)
+- **E1:** delivered → the branch is fetched locally at the delivered commit, T-1 is in-review with Branch set, and the reviewer has a review-request from cox-builder-1 naming the branch, PR and judge summary. A second Pass sends nothing.
+- **E2:** failed with SandboxFailed → T-1 is blocked, and the orchestrator has `blocked` mail with the reason and `aw loop retry cox-builder-1-t-1-1`.
+- **E3:** changes-requested ("Rename the flag") → round 2's Loop has ref = the delivered branch and the goal with the feedback; the base ref is unchanged. With max_rounds=1, a second changes-requested blocks T-1 instead.
+
+### Results
+- **Red, on assertions:**
+  - The old Branch expectation in TestDispatch.
+  - E1/E2: a pass did nothing.
+  - E3: changes-requested was refused while in-progress, because nothing had moved the task to review.
+- **Fixes on the way:**
+  - The test team needed a reviewer agent ("unknown recipient").
+  - `Board.update` only saves when history grows, so `SetBranch` (new) records a `branch <name>` event, keeping the state.
+- **The watcher's `Remote` hook now also returns moves.** `aw watch` prints "T-n: review-request (from its coxswain Loop)".
+  - C2 extends TestWatchDispatches: a delivered Loop in the fake cluster leaves T-1 in-review with Branch set.
+- **Mutation checks (10):**
+  - The first run left one survivor, `latest`: feedback was picked by date, but only one mail ever mattered. E3 now runs three rounds, and round 3 must carry "Add a test." and not round 1's "Rename the flag".
+  - Three mutants didn't compile (unused variables). They were rewritten as `<`, `if false` and `moved[:0]`.
+  - All are now caught.
+- **D120 (a separate commit, 388572a):** the user hit `l` on a Verifying Loop and got a kubectl NotFound for the sandbox pod.
+  - `l` now follows the phase: agent, then verify (Verifying), then deliver (Succeeded).
+  - A NotFound is explained ("the agent pod is gone: the Loop is …").
