@@ -2687,3 +2687,49 @@ The gap: when a remote task's Loop fails, D118 blocks the task. When the human u
   - The global help lists `tab Agents/Loops`.
 - **The test:** TestTabTogglesAgentsLoops went red on "tab from agents: Agents". It also checks tab back, tab in tasks, and tab with no coxswain.
 - **Mutants:** back, nocheck (switching without the coxswain check) and anyview are all caught.
+
+---
+
+## Cycle 28: cleaning up old Loops, and aw loop purge (D126)
+
+- **The request.** "clean up old loops automatically and have a purge option". Every round of every remote task leaves a finished Loop, and its PVC and pods, on the cluster until someone deletes it by hand.
+- **The trap.** The dispatcher counted a task's rounds from its Loops on the cluster, for the next round's name and for max_rounds. Deleting old rounds would have reset that count. It also needs a task's latest Loop to retry it (D122), to fork it after changes are requested (D119), and for redeliver.
+
+### D126
+- **What can go.** A Loop that is:
+  - aw's own: labelled with this project and an agent;
+  - finished: Succeeded or Failed;
+  - and either replaced by a later round of its task, or its task is closed, accepted, rejected, or gone.
+
+  An open task's latest round stays.
+- **The watcher** deletes these once they've been finished for `[coxswain] loop_retention` (default 24h). Age counts from the Loop's last activity, falling back to its creation time.
+  - It deletes with `kubectl delete --wait=false`, and remembers what it deleted so that a Loop coxswain is still cleaning up isn't deleted again.
+  - The report says "deleted old Loop X".
+  - A failed delete is mailed to the human once, as "couldn't delete old Loop X".
+- **`aw loop purge`** (human only) deletes the same Loops now, whatever their age.
+  - `--dry-run` lists them.
+  - `--all` also deletes open tasks' finished latest rounds; aw then can't retry or redeliver those. A running Loop is never deleted.
+- **Rounds** are now the higher of the Loops listed and aw's own manifests in `.aw/state/loops` (`<agent>-<t-n>-<round>.json`). Those are never cleaned up, so a deleted round still counts toward the next round's name and toward max_rounds.
+  - A failed `kubectl create` now removes its manifest, so it isn't counted as a round.
+  - A changes-requested task whose rounds were all purged still forks, as the next round.
+- **D94 changes:** aw now deletes Loops as well as creating them, but only its own and only finished ones. coxswain's `Client.Delete` is the only path.
+
+### Tests
+- C1 TestCleanupOldLoops covers:
+  - what goes: a replaced round, a closed task's Loop, a gone task's Loop;
+  - what stays: an open task's latest round, a young replaced round (created 49h ago, active 1h ago, so only its activity time keeps it), a running Loop, another project's Loop;
+  - the kubectl argv;
+  - no second delete.
+- C2 TestRoundsSurviveCleanup: with earlier rounds missing from the cluster, the next round is still t-1-3, and max_rounds still blocks.
+- C3 TestPurge covers dry-run, purge, `--all`, a running Loop kept, and a fork with every round purged.
+- TestDispatchProblems: after a failed create, the next try is still round 1.
+- C4 TestLoopPurge (CLI) covers human-only, `--dry-run`, deleting, and "nothing to purge".
+- C5 TestWatchCleansUpLoops (CLI): `aw watch --once` with the default retention deletes a Loop finished 25h ago, but not one finished 2h ago.
+- TestRemoteDispatchReport: Deleted reaches the report, and a delete problem is mailed as such.
+
+### Results
+- **Red:** I wrote the remote tests and the code together. The tests need the new Dispatcher fields and Purge to compile, so they were never seen red on an assertion. The mutants below stand in as the evidence that each test can fail. C4 went red on its assertion ("aw loop purge" was not a command).
+- **Mutants caught:** project, finished, memo, recorded, prevdone, remove, all, replaced, keep, wired, human, dryrun, report.
+  - **active** survived at first: the fixture made every Loop's creation an hour before its last activity, so age-from-creation kept the young Loop too. The fixture now creates Loops 48h before their activity, and active is caught.
+  - **wiredel, keepwire and default** survived until C5 was added.
+  - **delmail** survived until the test checked the mail body as well as the subject.

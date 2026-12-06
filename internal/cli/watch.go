@@ -46,11 +46,10 @@ func (p *project) watcher(d Deps) *watch.Watcher {
 	if cx, err := d.cox(p); err == nil { // D101
 		w.Loops, w.LoopAlerts, w.LoopPoll = cx.List, p.Config.Coxswain.Alert, p.Config.Coxswain.Poll.D
 		if p.hasRemote() {
-			disp := &remote.Dispatcher{Config: p.Config, Root: p.Root, Home: p.Home, Project: p.Config.Settings.Project,
-				Tasks: p.Tasks, Mail: p.Store, ReportTo: p.holders("task.manage"), Client: cx}
-			w.Remote = func(ls []coxswain.Loop) ([]string, []string, map[string]string) {
+			disp := p.dispatcher(cx, d.Now)
+			w.Remote = func(ls []coxswain.Loop) watch.RemoteResult {
 				r := disp.Pass(ls)
-				return r.Dispatched, r.Moved, r.Problems
+				return watch.RemoteResult{Dispatched: r.Dispatched, Moved: r.Moved, Deleted: r.Deleted, Problems: r.Problems}
 			}
 		}
 	}
@@ -97,7 +96,14 @@ func printReport(w io.Writer, r watch.Report) {
 		fmt.Fprintf(w, "%s: %s (from its coxswain Loop)\n", id, kind)
 	}
 	for _, id := range sortedKeys(r.NotDispatched) {
+		if name, ok := strings.CutPrefix(id, "loop "); ok {
+			fmt.Fprintf(w, "couldn't delete old Loop %s: %s\n", name, r.NotDispatched[id])
+			continue
+		}
 		fmt.Fprintf(w, "not dispatched %s: %s\n", id, r.NotDispatched[id])
+	}
+	for _, name := range r.LoopsDeleted {
+		fmt.Fprintf(w, "deleted old Loop %s\n", name)
 	}
 	if r.LoopsDown != "" {
 		fmt.Fprintf(w, "coxswain unreachable: %s\n", r.LoopsDown)
@@ -195,6 +201,13 @@ func watchCmd(d Deps) *cobra.Command {
 	c.Flags().BoolVar(&once, "once", false, "run one pass and exit")
 	c.Flags().DurationVar(&interval, "interval", 2*time.Second, "time between passes")
 	return c
+}
+
+// dispatcher drives remote agents' Loops: the watcher's and aw loop purge's (D109, D126).
+func (p *project) dispatcher(cx *coxswain.Client, now func() time.Time) *remote.Dispatcher {
+	return &remote.Dispatcher{Config: p.Config, Root: p.Root, Home: p.Home, Project: p.Config.Settings.Project,
+		Tasks: p.Tasks, Mail: p.Store, ReportTo: p.holders("task.manage"), Client: cx,
+		Keep: p.Config.Coxswain.LoopRetention.D, Now: now}
 }
 
 // hasRemote reports whether any agent runs on coxswain.

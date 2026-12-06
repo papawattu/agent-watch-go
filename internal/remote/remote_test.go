@@ -264,6 +264,11 @@ func TestDispatchProblems(t *testing.T) {
 	if !strings.Contains(res.Problems["T-1"], "permission denied") || g.state("T-1").State != task.Assigned || len(res.Dispatched) != 0 {
 		t.Fatalf("create failed: %+v, %s", res, g.state("T-1").State)
 	}
+	// D126: the failed create left no record of a round, so the next try is still round 1.
+	g.failCreate = false
+	if res = g.d.Pass(nil); strings.Join(res.Dispatched, ",") != "T-1 cox-builder-1-t-1-1" {
+		t.Fatalf("after a failed create: %+v", res)
+	}
 }
 
 // A task's next round gets the next Loop name, and its base is moved to main's head even if
@@ -465,5 +470,136 @@ func TestUnblockRetries(t *testing.T) {
 	}
 	if n := len(f.inbox("orchestrator", "blocked")); n != 2 {
 		t.Fatalf("blocked mails: %d", n)
+	}
+}
+
+func (f *fx) deletes() []string {
+	var out []string
+	for _, a := range f.ran {
+		if len(a) > 5 && a[5] == "delete" {
+			out = append(out, strings.Join(a, " "))
+		}
+	}
+	return out
+}
+
+// mine is a Loop of this project's, finished (or not) at the fixture clock's time minus ago.
+func (f *fx) mine(name, id, phase string, ago time.Duration) coxswain.Loop {
+	l := active(name, "cox-builder-1", id, phase)
+	l.Labels[ProjectLabel] = "acme"
+	l.Created, l.Active = f.clk.Add(-ago-48*time.Hour), f.clk.Add(-ago) // created long before: age counts from its last activity
+	return l
+}
+
+// C1 (D126): the watcher deletes this project's finished Loops once they're loop_retention
+// old, when a later round replaced them or their task is over or gone. It keeps a running Loop,
+// an open task's latest round (aw needs it to retry, redeliver or fork), a young Loop, and any
+// Loop that isn't this project's.
+func TestCleanupOldLoops(t *testing.T) {
+	f := setup(t, true)
+	f.d.Keep = 24 * time.Hour
+	f.d.Now = func() time.Time { return f.clk }
+	f.task("open", "", "cox-builder-1")   // T-1
+	f.task("closed", "", "cox-builder-1") // T-2
+	f.task("young", "", "cox-builder-1")  // T-3
+	f.task("busy", "", "cox-builder-1")   // T-4
+	if _, err := f.d.Tasks.Close(task.Human, "T-2", "done with"); err != nil {
+		t.Fatal(err)
+	}
+	day := 25 * time.Hour
+	other := f.mine("cox-builder-1-t-1-1", "T-1", "Succeeded", day)
+	other.Name, other.Labels[ProjectLabel] = "theirs", "elsewhere"
+	loops := []coxswain.Loop{
+		f.mine("cox-builder-1-t-1-1", "T-1", "Succeeded", day),       // replaced by round 2: goes
+		f.mine("cox-builder-1-t-1-2", "T-1", "Failed", day),          // T-1's latest round: kept
+		f.mine("cox-builder-1-t-2-1", "T-2", "Succeeded", day),       // T-2 is closed: goes
+		f.mine("cox-builder-1-t-9-1", "T-9", "Failed", day),          // no T-9: goes
+		f.mine("cox-builder-1-t-3-1", "T-3", "Succeeded", time.Hour), // replaced, but young: kept
+		f.mine("cox-builder-1-t-3-2", "T-3", "Implementing", day),
+		f.mine("cox-builder-1-t-4-1", "T-4", "Implementing", day), // running: kept
+		other,
+	}
+	res := f.d.Pass(loops)
+	want := []string{"cox-builder-1-t-1-1", "cox-builder-1-t-2-1", "cox-builder-1-t-9-1"}
+	if strings.Join(res.Deleted, ",") != strings.Join(want, ",") {
+		t.Fatalf("deleted %q, want %q (problems %v)", res.Deleted, want, res.Problems)
+	}
+	ds := f.deletes()
+	if len(ds) != 3 || ds[0] != "kubectl --context kc -n aw-cox delete "+coxswain.Resource+" cox-builder-1-t-1-1 --wait=false" {
+		t.Fatalf("kubectl: %q", ds)
+	}
+	// A deleted Loop can still be listed while coxswain cleans up: it isn't deleted again.
+	if res = f.d.Pass(loops); len(res.Deleted) != 0 || len(f.deletes()) != 3 {
+		t.Fatalf("second pass deleted %q", res.Deleted)
+	}
+}
+
+// C2 (D126): rounds are counted from aw's own record of its dispatches, so a deleted round
+// still counts: the next round gets a new name, and max_rounds still applies.
+func TestRoundsSurviveCleanup(t *testing.T) {
+	f := setup(t, true)
+	f.task("Add a flag", "Make --x work.", "cox-builder-1")
+	f.d.Pass(nil)
+	changes := func() {
+		f.d.Mail.Send(&mail.Message{From: "reviewer", To: []string{"cox-builder-1"}, Kind: "changes-requested", Task: "T-1", Subject: "again", Body: "More."})
+	}
+	l1 := f.deliver("cox-builder-1-t-1-1", "T-1", "aw/cox-builder-1/cox-builder-1-t-1-1-0123abcd")
+	f.d.Pass([]coxswain.Loop{l1})
+	changes()
+	if res := f.d.Pass([]coxswain.Loop{l1}); strings.Join(res.Dispatched, ",") != "T-1 cox-builder-1-t-1-2" {
+		t.Fatalf("round 2: %+v", res)
+	}
+	l2 := f.deliver("cox-builder-1-t-1-2", "T-1", "aw/cox-builder-1/cox-builder-1-t-1-2-4567cdef")
+	f.d.Pass([]coxswain.Loop{l2}) // round 1 is gone from the cluster
+	changes()
+	if res := f.d.Pass([]coxswain.Loop{l2}); strings.Join(res.Dispatched, ",") != "T-1 cox-builder-1-t-1-3" {
+		t.Fatalf("round 3 with round 1 deleted: %+v", res)
+	}
+	l3 := f.deliver("cox-builder-1-t-1-3", "T-1", "aw/cox-builder-1/cox-builder-1-t-1-3-89abef01")
+	f.d.Pass([]coxswain.Loop{l3})
+	changes()
+	if res := f.d.Pass([]coxswain.Loop{l3}); len(res.Dispatched) != 0 || f.state("T-1").State != task.Blocked {
+		t.Fatalf("max_rounds with rounds 1-2 deleted: %+v %s", res, f.state("T-1").State)
+	}
+}
+
+// C3 (D126): purge deletes now what cleanup would delete later; with all it also deletes open
+// tasks' finished latest rounds. It never deletes a running Loop. A task whose latest round was
+// purged still forks when changes are requested.
+func TestPurge(t *testing.T) {
+	f := setup(t, true)
+	f.d.Keep = 24 * time.Hour
+	f.d.Now = func() time.Time { return f.clk }
+	f.task("open", "", "cox-builder-1") // T-1
+	f.task("busy", "", "cox-builder-1") // T-2
+	f.d.Pass(nil)
+	loops := []coxswain.Loop{
+		f.mine("cox-builder-1-t-1-1", "T-1", "Succeeded", time.Minute),
+		f.mine("cox-builder-1-t-1-2", "T-1", "Succeeded", time.Minute),
+		f.mine("cox-builder-1-t-2-1", "T-2", "Implementing", time.Minute),
+	}
+	got, err := f.d.Purge(loops, false, true)
+	if err != nil || len(got) != 1 || got[0] != "cox-builder-1-t-1-1" || len(f.deletes()) != 0 {
+		t.Fatalf("dry run: %q %v, ran %q", got, err, f.deletes())
+	}
+	if got, err = f.d.Purge(loops, false, false); err != nil || strings.Join(got, ",") != "cox-builder-1-t-1-1" {
+		t.Fatalf("purge: %q %v", got, err)
+	}
+	if got, err = f.d.Purge(loops[1:], true, false); err != nil || strings.Join(got, ",") != "cox-builder-1-t-1-2" {
+		t.Fatalf("purge --all: %q %v", got, err)
+	}
+	if len(f.deletes()) != 2 {
+		t.Fatalf("kubectl: %q", f.deletes())
+	}
+
+	// T-1's rounds are all gone; changes requested still fork, as round 3.
+	g := setup(t, true)
+	g.task("Add a flag", "", "cox-builder-1")
+	g.d.Pass(nil)
+	l1 := g.deliver("cox-builder-1-t-1-1", "T-1", "aw/cox-builder-1/cox-builder-1-t-1-1-0123abcd")
+	g.d.Pass([]coxswain.Loop{l1})
+	g.d.Mail.Send(&mail.Message{From: "reviewer", To: []string{"cox-builder-1"}, Kind: "changes-requested", Task: "T-1", Subject: "c", Body: "More."})
+	if res := g.d.Pass(nil); strings.Join(res.Dispatched, ",") != "T-1 cox-builder-1-t-1-2" {
+		t.Fatalf("fork with no Loops left: %+v", res)
 	}
 }

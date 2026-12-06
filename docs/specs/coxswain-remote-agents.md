@@ -61,6 +61,7 @@ git_remote = "origin"              # the local remote for the same repo (push ba
 git_secret = "coxswain-git-cred"   # workspace.gitCredentialSecret in the namespace
 max_loops  = 1                     # per coxswain agent
 max_rounds = 2
+loop_retention = "24h"             # how long a finished Loop aw no longer needs is kept (D126)
 ```
 
 The template `.aw/loops/<name>.yaml` is a Loop manifest with `{{.Goal}}`, `{{.Ref}}`, `{{.Name}}` and the like. `aw init` writes a default one for agent, verify and policy settings. aw sets the fields in D-B3 and checks they survive rendering.
@@ -68,7 +69,11 @@ The template `.aw/loops/<name>.yaml` is a Loop manifest with `{{.Goal}}`, `{{.Re
 ## Safety
 
 - **Pushing:** aw pushes only `aw/<agent>/T-n-base` refs, and only for dispatched tasks. It never pushes the integration branch or any branch it didn't create. The push goes to the remote the human named in `[coxswain] git_remote`.
-- **Creating and approving:** aw creates Loops but never approves them (phase A, Principle 2). It deletes nothing.
+- **Creating and approving:** aw creates Loops but never approves them (phase A, Principle 2).
+- **Deleting (D126):** aw deletes only its own Loops: ones labelled with this project and a remote agent. It deletes them only once they're finished, and only if a later round replaced them or their task is closed or gone.
+  - The watcher waits `loop_retention` after a Loop's last activity, so its logs can still be read.
+  - `aw loop purge` (human only) deletes the same Loops at once. With `--all`, it also deletes open tasks' finished latest rounds.
+  - Rounds are counted from aw's own manifests in `.aw/state/loops`, so a deleted round still counts toward the next round's name and `max_rounds`.
 - **Untrusted content:** Loop goals, reasons and judge summaries are cluster content. They're rendered into mail through `oneLine` or as body text, never as commands.
 
 ## Acceptance criteria

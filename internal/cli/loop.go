@@ -224,6 +224,49 @@ func loopCmd(d Deps) *cobra.Command {
 	}
 	reject.Flags().StringVar(&reason, "reason", "", "why (the Loop re-plans with it)")
 	c.AddCommand(reject)
+	var all, dryRun bool
+	purge := &cobra.Command{
+		Use:   "purge",
+		Short: "Delete finished Loops aw no longer needs, without waiting for loop_retention (human only)",
+		Long: "Delete this project's finished Loops that a later round replaced, or whose task is closed or\n" +
+			"gone. The watcher does this itself once they've been finished for [coxswain] loop_retention\n" +
+			"(default 24h). With --all, also delete open tasks' finished latest rounds: aw then can't retry\n" +
+			"or redeliver them. A running Loop is never deleted.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := human("purge"); err != nil {
+				return err
+			}
+			p, err := d.load()
+			if err != nil {
+				return err
+			}
+			cx, err := d.cox(p)
+			if err != nil {
+				return err
+			}
+			ls, err := cx.List()
+			if err != nil {
+				return err
+			}
+			names, err := p.dispatcher(cx, d.Now).Purge(ls, all, dryRun)
+			out := cmd.OutOrStdout()
+			verb := "deleted"
+			if dryRun {
+				verb = "would delete"
+			}
+			for _, n := range names {
+				fmt.Fprintf(out, "%s %s\n", verb, n)
+			}
+			if len(names) == 0 && err == nil {
+				fmt.Fprintln(out, "nothing to purge")
+			}
+			return err
+		},
+	}
+	purge.Flags().BoolVar(&all, "all", false, "also open tasks' finished latest rounds")
+	purge.Flags().BoolVar(&dryRun, "dry-run", false, "list what would be deleted")
+	c.AddCommand(purge)
 	return c
 }
 

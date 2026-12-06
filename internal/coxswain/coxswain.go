@@ -220,8 +220,17 @@ func AgentStatus(loops []Loop, agent string) string {
 	return "idle"
 }
 
-// Create runs kubectl create -f <path> in a namespace: the one way aw writes a Loop (it never
-// edits or deletes one).
+// Create runs kubectl create -f <path> in a namespace: how aw makes a remote agent's Loop. aw
+// never edits a Loop; it deletes only its own finished ones (Delete, D126).
 func (c *Client) Create(ns, path string) ([]byte, error) {
 	return c.Run.Run([]string{c.KubectlBin, "--context", c.Context, "-n", ns, "create", "-f", path})
+}
+
+// Delete deletes a Loop without waiting for coxswain to clean up after it (D126).
+func (c *Client) Delete(ns, name string) error {
+	if err := ValidName(name); err != nil {
+		return err
+	}
+	_, err := c.Run.Run([]string{c.KubectlBin, "--context", c.Context, "-n", ns, "delete", Resource, name, "--wait=false"})
+	return err
 }

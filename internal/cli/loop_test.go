@@ -328,3 +328,65 @@ func TestTUIBackendReloadsConfig(t *testing.T) {
 		t.Fatalf("ConfigErr: %q", s.ConfigErr)
 	}
 }
+
+// C4 (D126): aw loop purge deletes old Loops now; --dry-run lists them; it's for the human.
+func TestLoopPurge(t *testing.T) {
+	e := gitProject(t)
+	os.WriteFile(filepath.Join(e.root, ".aw", "aw.toml"), []byte("[settings]\nproject = \"acme\"\n[team]\norchestrator = 1\nreviewer = 1\n"+
+		"[[agent]]\nname = \"cox-builder-1\"\npersona = \"builder\"\nruntime = \"coxswain\"\n"+
+		"[coxswain]\ncontext = \"kc\"\nnamespaces = [\"aw-cox\"]\nrepo = \"https://github.com/o/r.git\"\ngit_remote = \"cox\"\n"), 0o644)
+	e.run("", "task", "new", "-s", "Remote work")
+	e.run("", "task", "close", "T-1", "-m", "done")
+	const get = "kubectl --context kc get loops.coxswain.wattu.com -n aw-cox -o json"
+	loop := func(name, task, phase string) string {
+		return `{"metadata":{"name":"` + name + `","namespace":"aw-cox","creationTimestamp":"` + e.clk.Format(time.RFC3339) + `",
+			"labels":{"agent-watch/task":"` + task + `","agent-watch/agent":"cox-builder-1","agent-watch/project":"acme"}},
+			"status":{"phase":"` + phase + `"}}`
+	}
+	e.cluster = map[string][]byte{get: []byte(`{"items":[` + loop("cox-builder-1-t-1-1", "T-1", "Succeeded") + `,` +
+		loop("cox-builder-1-t-2-1", "T-2", "Implementing") + `]}`)}
+	deletes := func() (n int) {
+		for _, a := range e.ran {
+			if strings.Contains(strings.Join(a, " "), " delete ") {
+				n++
+			}
+		}
+		return n
+	}
+	e.fails("qa", "for the human", "loop", "purge")
+	if out := e.run("", "loop", "purge", "--dry-run"); !strings.Contains(out, "would delete cox-builder-1-t-1-1") ||
+		strings.Contains(out, "t-2-1") || deletes() != 0 {
+		t.Fatalf("dry run: %s (%d deletes)", out, deletes())
+	}
+	out := e.run("", "loop", "purge")
+	if !strings.Contains(out, "deleted cox-builder-1-t-1-1") || deletes() != 1 {
+		t.Fatalf("purge: %s (%d deletes)", out, deletes())
+	}
+	e.cluster[get] = []byte(`{"items":[` + loop("cox-builder-1-t-2-1", "T-2", "Implementing") + `]}`)
+	if out := e.run("", "loop", "purge", "--all"); !strings.Contains(out, "nothing to purge") {
+		t.Fatalf("nothing: %s", out)
+	}
+}
+
+// C5 (D126): the watcher deletes old Loops itself, after the default loop_retention (24h).
+func TestWatchCleansUpLoops(t *testing.T) {
+	e := gitProject(t)
+	os.WriteFile(filepath.Join(e.root, ".aw", "aw.toml"), []byte("[settings]\nproject = \"acme\"\n[team]\norchestrator = 1\nreviewer = 1\n"+
+		"[[agent]]\nname = \"cox-builder-1\"\npersona = \"builder\"\nruntime = \"coxswain\"\n"+
+		"[coxswain]\ncontext = \"kc\"\nnamespaces = [\"aw-cox\"]\nrepo = \"https://github.com/o/r.git\"\ngit_remote = \"cox\"\n"), 0o644)
+	e.run("", "task", "new", "-s", "one")
+	e.run("", "task", "close", "T-1", "-m", "done")
+	e.run("", "task", "new", "-s", "two")
+	e.run("", "task", "close", "T-2", "-m", "done")
+	loop := func(name, task string, ago time.Duration) string {
+		return `{"metadata":{"name":"` + name + `","namespace":"aw-cox","creationTimestamp":"` + e.clk.Add(-ago).Format(time.RFC3339) + `",
+			"labels":{"agent-watch/task":"` + task + `","agent-watch/agent":"cox-builder-1","agent-watch/project":"acme"}},
+			"status":{"phase":"Succeeded"}}`
+	}
+	e.cluster = map[string][]byte{"kubectl --context kc get loops.coxswain.wattu.com -n aw-cox -o json": []byte(`{"items":[` +
+		loop("cox-builder-1-t-1-1", "T-1", 25*time.Hour) + `,` + loop("cox-builder-1-t-2-1", "T-2", 2*time.Hour) + `]}`)}
+	out := e.run("", "watch", "--once")
+	if !strings.Contains(out, "deleted old Loop cox-builder-1-t-1-1") || strings.Contains(out, "t-2-1") {
+		t.Fatalf("watch: %s", out)
+	}
+}

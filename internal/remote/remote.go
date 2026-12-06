@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -35,12 +37,16 @@ type Dispatcher struct {
 	Mail                *mail.Store
 	ReportTo            []string // who hears that a task is blocked (the task.manage holders)
 	Client              *coxswain.Client
+	Keep                time.Duration    // how long a finished Loop aw no longer needs is kept (D126); 0 = no cleanup
+	Now                 func() time.Time // nil = time.Now
+	deleted             map[string]bool  // Loops already deleted, which coxswain may still list
 }
 
 // Result is what one Pass did: "T-n loop-name" per dispatch, and problems by task.
 type Result struct {
 	Dispatched []string
 	Moved      []string // "T-n <kind>" per task move sent as its agent (D117-D119)
+	Deleted    []string // old Loops deleted (D126)
 	Problems   map[string]string
 }
 
@@ -82,6 +88,9 @@ func (d *Dispatcher) Pass(loops []coxswain.Loop) Result {
 		}
 		key := a.Name + "/" + t.ID
 		l, has := current[key]
+		n := max(rounds[key], d.recorded(a.Name, t.ID)) // D126: deleted rounds still count
+		// D126: a task whose rounds were all deleted has a finished previous round.
+		prevDone := has && finished(l.Phase) || !has && n > 0
 		var kind string
 		var err error
 		switch {
@@ -101,10 +110,10 @@ func (d *Dispatcher) Pass(loops []coxswain.Loop) Result {
 			continue
 		case t.State == task.InProgress && has && l.Phase == "Failed":
 			kind, err = "blocked", d.failed(*a, t, l)
-		case t.State == task.ChangesRequested && has && finished(l.Phase) && rounds[key]-1 >= x.MaxRounds:
-			kind, err = "blocked", d.block(*a, t, fmt.Sprintf("changes requested after %d review round(s); max_rounds is %d, so a person should look at it", rounds[key]-1, x.MaxRounds))
-		case (t.State == task.Assigned || t.State == task.ChangesRequested && has && finished(l.Phase)) && active[a.Name] < x.MaxLoops:
-			name := strings.ToLower(fmt.Sprintf("%s-%s-%d", a.Name, t.ID, rounds[key]+1))
+		case t.State == task.ChangesRequested && prevDone && n-1 >= x.MaxRounds:
+			kind, err = "blocked", d.block(*a, t, fmt.Sprintf("changes requested after %d review round(s); max_rounds is %d, so a person should look at it", n-1, x.MaxRounds))
+		case (t.State == task.Assigned || t.State == task.ChangesRequested && prevDone) && active[a.Name] < x.MaxLoops:
+			name := strings.ToLower(fmt.Sprintf("%s-%s-%d", a.Name, t.ID, n+1))
 			if _, err := d.Tasks.Start(a.Name, t.ID, func(t *task.Task) error { return d.dispatch(*a, t, name) }); err != nil {
 				res.Problems[t.ID] = err.Error()
 				continue
@@ -121,7 +130,105 @@ func (d *Dispatcher) Pass(loops []coxswain.Loop) Result {
 		}
 		res.Moved = append(res.Moved, t.ID+" "+kind)
 	}
+	if d.Keep > 0 {
+		for _, l := range d.old(loops, tasks, d.Keep, false) {
+			if err := d.delete(l); err != nil {
+				res.Problems["loop "+l.Name] = err.Error()
+				continue
+			}
+			res.Deleted = append(res.Deleted, l.Name)
+		}
+	}
 	return res
+}
+
+// Purge deletes, now, the finished Loops cleanup would delete once they're old; with all, also
+// open tasks' finished latest rounds, which aw then can't retry or redeliver (D126). A running
+// Loop is never deleted. With dryRun it only lists them.
+func (d *Dispatcher) Purge(loops []coxswain.Loop, all, dryRun bool) ([]string, error) {
+	tasks, err := d.Tasks.List()
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, l := range d.old(loops, tasks, 0, all) {
+		if !dryRun {
+			if err := d.delete(l); err != nil {
+				return out, fmt.Errorf("deleting Loop %s: %w", l.Name, err)
+			}
+		}
+		out = append(out, l.Name)
+	}
+	return out, nil
+}
+
+// old is this project's finished Loops that aw no longer needs and that have been finished for
+// keep (D126): ones a later round of their task replaced, and ones whose task is over or gone.
+// An open task's latest round is kept unless all: aw retries, redelivers and forks from it.
+func (d *Dispatcher) old(loops []coxswain.Loop, tasks []*task.Task, keep time.Duration, all bool) []coxswain.Loop {
+	now := time.Now
+	if d.Now != nil {
+		now = d.Now
+	}
+	byID := map[string]*task.Task{}
+	for _, t := range tasks {
+		byID[t.ID] = t
+	}
+	latest := map[string]int{}
+	for _, l := range loops {
+		key := l.Labels[coxswain.AgentLabel] + "/" + l.Labels[TaskLabel]
+		latest[key] = max(latest[key], round(l.Name))
+	}
+	var out []coxswain.Loop
+	for _, l := range loops {
+		if l.Labels[ProjectLabel] != d.Project || l.Labels[coxswain.AgentLabel] == "" || !finished(l.Phase) ||
+			d.deleted[l.Namespace+"/"+l.Name] {
+			continue
+		}
+		end := l.Created
+		if l.Active.After(end) {
+			end = l.Active
+		}
+		if now().Sub(end) < keep {
+			continue
+		}
+		t, ok := byID[l.Labels[TaskLabel]]
+		replaced := round(l.Name) < latest[l.Labels[coxswain.AgentLabel]+"/"+l.Labels[TaskLabel]]
+		if ok && t.Open() && !replaced && !all {
+			continue
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+func (d *Dispatcher) delete(l coxswain.Loop) error {
+	if err := d.Client.Delete(l.Namespace, l.Name); err != nil {
+		return err
+	}
+	if d.deleted == nil {
+		d.deleted = map[string]bool{}
+	}
+	d.deleted[l.Namespace+"/"+l.Name] = true
+	return nil
+}
+
+// recorded is the highest round aw has dispatched for the agent's task, from the manifests it
+// keeps in .aw/state/loops (D126): unlike the cluster's Loops, these aren't cleaned up.
+func (d *Dispatcher) recorded(agent, id string) int {
+	prefix := strings.ToLower(agent + "-" + id + "-")
+	es, _ := os.ReadDir(filepath.Join(d.Home, "state", "loops"))
+	n := 0
+	for _, e := range es {
+		rest, ok := strings.CutPrefix(e.Name(), prefix)
+		if !ok {
+			continue
+		}
+		if k, err := strconv.Atoi(strings.TrimSuffix(rest, ".json")); err == nil {
+			n = max(n, k)
+		}
+	}
+	return n
 }
 
 // unblocked reports whether the human's unblock is the task's latest event: for a task whose
@@ -278,6 +385,7 @@ func (d *Dispatcher) dispatch(a config.Agent, t *task.Task, name string) error {
 		return err
 	}
 	if _, err := d.Client.Create(x.Namespaces[0], path); err != nil {
+		os.Remove(path) // D126: the record says a round ran; this one didn't
 		return fmt.Errorf("creating Loop %s: %w", name, err)
 	}
 	return nil

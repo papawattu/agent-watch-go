@@ -97,6 +97,8 @@ type Coxswain struct {
 	GitSecret string `toml:"git_secret"`
 	MaxLoops  int    `toml:"max_loops"`
 	MaxRounds int    `toml:"max_rounds"`
+	// LoopRetention is how long a finished Loop aw no longer needs is kept, for its logs (D126).
+	LoopRetention Duration `toml:"loop_retention"`
 }
 
 // LoopAlerts are the Loop events the watcher can mail about.
@@ -191,6 +193,9 @@ func Parse(data []byte, personas map[string]*persona.Persona) (*Config, error) {
 		}
 		if x.MaxLoops == 0 {
 			x.MaxLoops = 1
+		}
+		if x.LoopRetention.D == 0 {
+			x.LoopRetention.D = 24 * time.Hour
 		}
 		if x.MaxRounds == 0 {
 			x.MaxRounds = 2

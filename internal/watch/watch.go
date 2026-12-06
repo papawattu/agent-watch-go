@@ -73,7 +73,7 @@ type Watcher struct {
 	LoopAlerts []string
 	LoopPoll   time.Duration
 	// Remote dispatches remote agents' tasks after each Loop poll (D109); nil = none.
-	Remote func(loops []coxswain.Loop) (dispatched, moved []string, problems map[string]string)
+	Remote func(loops []coxswain.Loop) RemoteResult
 }
 
 // Alert is a stuck agent the watcher has told the human about (D53).
@@ -121,6 +121,7 @@ type Report struct {
 	Dispatched    []string            // "T-n loop-name" per task dispatched to a remote agent (D109)
 	RemoteMoved   []string            // "T-n <kind>" per task move sent as a remote agent (D117-D119)
 	NotDispatched map[string]string   // remote agents' tasks that couldn't be dispatched, and why (D111)
+	LoopsDeleted  []string            // old Loops the dispatcher deleted (D126)
 	LoopsDown     string              // a new coxswain outage, reported once (D103)
 	Synced        map[string]string   // qa worktrees moved (the commit) or newly skipped ("skipped: why") (D90)
 	Scheduled     []string            // crashed, restart scheduled
@@ -1072,14 +1073,22 @@ func (w *Watcher) watchLoops(st *state, now time.Time, r *Report) error {
 	return w.remote(st, ls, r)
 }
 
+// RemoteResult is what one dispatcher pass did (D109, D117-D119, D126).
+type RemoteResult struct {
+	Dispatched, Moved, Deleted []string
+	Problems                   map[string]string // by task ID, or "loop <name>" for a Loop that couldn't be deleted
+}
+
 // remote runs the dispatcher and mails the human each new problem once (D111).
 func (w *Watcher) remote(st *state, ls []coxswain.Loop, r *Report) error {
 	if w.Remote == nil {
 		return nil
 	}
-	dispatched, moved, problems := w.Remote(ls)
-	r.Dispatched = append(r.Dispatched, dispatched...)
-	r.RemoteMoved = append(r.RemoteMoved, moved...)
+	rr := w.Remote(ls)
+	problems := rr.Problems
+	r.Dispatched = append(r.Dispatched, rr.Dispatched...)
+	r.RemoteMoved = append(r.RemoteMoved, rr.Moved...)
+	r.LoopsDeleted = append(r.LoopsDeleted, rr.Deleted...)
 	r.NotDispatched = problems
 	var now []string
 	for _, id := range slices.Sorted(maps.Keys(problems)) {
@@ -1088,9 +1097,13 @@ func (w *Watcher) remote(st *state, ls []coxswain.Loop, r *Report) error {
 		if slices.Contains(st.RemoteProblems, key) {
 			continue
 		}
+		subject, body := id+" not dispatched to coxswain", id+" couldn't be dispatched to its remote agent"
+		if name, ok := strings.CutPrefix(id, "loop "); ok { // D126: an old Loop that couldn't be deleted
+			subject, body = "couldn't delete old Loop "+name, "The watcher couldn't delete the old Loop "+name
+		}
 		if _, err := w.Store.Send(&mail.Message{From: mail.Watcher, To: []string{mail.Human}, Kind: "status", Task: taskRef(id),
-			Subject: subjectLine(id+" not dispatched to coxswain", 60),
-			Body:    id + " couldn't be dispatched to its remote agent:\n\n" + problems[id] + "\n\nThe watcher tries again on every coxswain poll.\n"}); err != nil {
+			Subject: subjectLine(subject, 60),
+			Body:    body + ":\n\n" + problems[id] + "\n\nThe watcher tries again on every coxswain poll.\n"}); err != nil {
 			return fmt.Errorf("dispatch mail: %w", err)
 		}
 	}
