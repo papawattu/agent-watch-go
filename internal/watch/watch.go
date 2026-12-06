@@ -4,6 +4,7 @@
 package watch
 
 import (
+	"agent-watch/internal/coxswain"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -64,6 +66,11 @@ type Watcher struct {
 
 	// SyncQA fast-forwards qa worktrees (D90); nil = off.
 	SyncQA func() ([]agent.Sync, error)
+
+	// coxswain Loops (D101): nil = off.
+	Loops      func() ([]coxswain.Loop, error)
+	LoopAlerts []string
+	LoopPoll   time.Duration
 }
 
 // Alert is a stuck agent the watcher has told the human about (D53).
@@ -107,6 +114,8 @@ var (
 
 // Report says what one Tick did.
 type Report struct {
+	LoopEvents []string            // Loop events mailed this pass (D103)
+	LoopsDown  string              // a new coxswain outage, reported once (D103)
 	Synced     map[string]string   // qa worktrees moved (the commit) or newly skipped ("skipped: why") (D90)
 	Scheduled  []string            // crashed, restart scheduled
 	Restarted  []string            // restarted this pass
@@ -156,6 +165,12 @@ type state struct {
 	Agents map[string]*agentState `json:"agents"`
 	Stale  map[string]string      `json:"stale,omitempty"`      // task -> "state@updated" already reported (D54)
 	Budget string                 `json:"budget_day,omitempty"` // the local day whose budget mail was sent (D77)
+	// coxswain (D103): events already seen per Loop (ns/name), whether the first pass ran, the
+	// outage already reported, and when Loops were last listed.
+	Loops     map[string][]string `json:"loops,omitempty"`
+	LoopsInit bool                `json:"loops_init,omitempty"`
+	LoopsDown string              `json:"loops_down,omitempty"`
+	LoopsAt   time.Time           `json:"loops_at,omitempty"`
 }
 
 func or(d, def time.Duration) time.Duration {
@@ -200,6 +215,9 @@ func (w *Watcher) Tick() (Report, error) {
 	}
 	now := w.Now()
 	if err := w.syncQA(st, &r); err != nil {
+		return r, err
+	}
+	if err := w.watchLoops(st, now, &r); err != nil {
 		return r, err
 	}
 	var tasks []*task.Task
@@ -932,5 +950,113 @@ func (w *Watcher) syncQA(st *state, r *Report) error {
 			as.SyncSkip = ""
 		}
 	}
+	return nil
+}
+
+// loopEvent is one thing about a Loop the human may want to know (D102).
+type loopEvent struct{ kind, key, what, body string }
+
+func loopEvents(l coxswain.Loop) []loopEvent {
+	ref := l.Namespace + "/" + l.Name
+	var out []loopEvent
+	switch l.Phase {
+	case "AwaitingApproval":
+		body := fmt.Sprintf("Plan attempt %d of iteration %d is waiting for you.\n", l.PlanAttempt, l.Iteration)
+		if l.Rejection != "" {
+			body += "Last rejected because: " + l.Rejection + "\n"
+		}
+		out = append(out, loopEvent{"approval", fmt.Sprintf("approval:%d:%d", l.Iteration, l.PlanAttempt), "awaiting approval",
+			body + fmt.Sprintf("Read it with `aw loop plan %s`, then `aw loop approve %s` or `aw loop reject %s --reason ...` (or a/x in :loops).\n", ref, ref, ref)})
+	case "Failed":
+		next := "Look at `aw loop history " + ref + "` and `aw loop logs " + ref + "`."
+		if l.FailedReason == "SandboxFailed" {
+			next = "The sandbox failed: `aw loop retry " + ref + "` (T in :loops) starts it again."
+		}
+		out = append(out, loopEvent{"failed", "failed:" + l.FailedReason, "failed (" + l.FailedReason + ")",
+			"Reason: " + l.FailedReason + "\n" + next + "\n"})
+	case "Paused":
+		out = append(out, loopEvent{"paused", fmt.Sprintf("paused:%s:%d", l.PausedReason, l.Iteration), "paused (" + l.PausedReason + ")",
+			fmt.Sprintf("Paused in %s: %s\nResume with `aw loop resume %s` (z in :loops).\n", dashIf(l.PausedFrom), dashIf(l.PausedReason), ref)})
+	}
+	if l.Delivered {
+		out = append(out, loopEvent{"delivered", "delivered", "delivered", fmt.Sprintf("PR: %s\nBranch: %s\nJudge: %s\n", dashIf(l.PR), dashIf(l.Branch), dashIf(l.Judge))})
+	}
+	if l.Suspicious {
+		out = append(out, loopEvent{"suspicious", fmt.Sprintf("suspicious:%d", l.Iteration), "verify looks suspicious",
+			"coxswain flagged iteration " + fmt.Sprint(l.Iteration) + "'s verification as suspicious (VerifySuspicious).\nCheck `aw loop history " + ref + "`.\n"})
+	}
+	return out
+}
+
+func dashIf(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// subjectLine is one printable line of at most n runes (D104): Loop fields are cluster content.
+func subjectLine(s string, n int) string {
+	r := []rune(strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+			return ' '
+		}
+		return r
+	}, s)), " "))
+	if len(r) > n {
+		r = append(r[:n-1], '…')
+	}
+	return string(r)
+}
+
+// watchLoops mails the human once per new Loop event (D101-D104).
+func (w *Watcher) watchLoops(st *state, now time.Time, r *Report) error {
+	if w.Loops == nil || (!st.LoopsAt.IsZero() && now.Sub(st.LoopsAt) < w.LoopPoll) {
+		return nil
+	}
+	st.LoopsAt = now
+	ls, err := w.Loops()
+	if err != nil {
+		first, _, _ := strings.Cut(err.Error(), "\n")
+		if st.LoopsDown == "" {
+			r.LoopsDown = first
+		}
+		st.LoopsDown = first
+		return nil
+	}
+	st.LoopsDown = ""
+	if st.Loops == nil {
+		st.Loops = map[string][]string{}
+	}
+	alerts := map[string]bool{}
+	for _, a := range w.LoopAlerts {
+		alerts[a] = true
+	}
+	seen := map[string]bool{}
+	for _, l := range ls {
+		ref := l.Namespace + "/" + l.Name
+		seen[ref] = true
+		for _, e := range loopEvents(l) {
+			if slices.Contains(st.Loops[ref], e.key) {
+				continue
+			}
+			st.Loops[ref] = append(st.Loops[ref], e.key)
+			if !st.LoopsInit || !alerts[e.kind] {
+				continue // the first pass and unwanted kinds are recorded, not mailed
+			}
+			body := "Loop " + ref + "\nGoal: " + l.Goal + "\n\n" + e.body
+			if _, err := w.Store.Send(&mail.Message{From: mail.Watcher, To: []string{mail.Human}, Kind: "status",
+				Subject: subjectLine("loop "+l.Name+": "+e.what, 60), Body: body}); err != nil {
+				return fmt.Errorf("loop mail: %w", err)
+			}
+			r.LoopEvents = append(r.LoopEvents, ref+" "+e.kind)
+		}
+	}
+	for ref := range st.Loops {
+		if !seen[ref] {
+			delete(st.Loops, ref) // a deleted Loop is forgotten
+		}
+	}
+	st.LoopsInit = true
 	return nil
 }

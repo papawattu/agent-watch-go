@@ -134,3 +134,27 @@ func TestTUIBackendLoops(t *testing.T) {
 		t.Fatal("a bad name reached kubectl-cox")
 	}
 }
+
+// C1 (cycle 23): aw watch mails the human about a Loop event from the cluster.
+func TestWatchLoops(t *testing.T) {
+	e := coxEnv(t)
+	if out := e.run("", "watch", "--once"); strings.Contains(out, "loop") {
+		t.Fatalf("the first pass mails nothing: %s", out)
+	}
+	raw := e.cluster["kubectl --context kc get loops.coxswain.wattu.com -n samples -o json"]
+	e.cluster["kubectl --context kc get loops.coxswain.wattu.com -n samples -o json"] =
+		bytes.Replace(raw, []byte(`"planAttempt": 2`), []byte(`"planAttempt": 3`), 1)
+	e.clk = e.clk.Add(time.Minute)
+	out := e.run("", "watch", "--once")
+	if !strings.Contains(out, "mailed human: samples/awaiting approval") {
+		t.Fatalf("watch output: %s", out)
+	}
+	if m := e.run("", "mail", "read", "latest"); !strings.Contains(m, "loop awaiting: awaiting approval") {
+		t.Fatalf("human's mail:\n%s", m)
+	}
+	e.clusterErr = errors.New("connection refused")
+	e.clk = e.clk.Add(time.Minute)
+	if out := e.run("", "watch", "--once"); !strings.Contains(out, "coxswain unreachable: coxswain (kc): connection refused") {
+		t.Fatalf("outage: %s", out)
+	}
+}

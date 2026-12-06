@@ -1,0 +1,183 @@
+package watch
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"agent-watch/internal/coxswain"
+)
+
+type cluster struct {
+	loops []coxswain.Loop
+	err   error
+	lists int
+}
+
+func (c *cluster) list() ([]coxswain.Loop, error) {
+	c.lists++
+	if c.err != nil {
+		return nil, c.err
+	}
+	return append([]coxswain.Loop{}, c.loops...), nil
+}
+
+func (c *cluster) set(name string, f func(l *coxswain.Loop)) {
+	for i := range c.loops {
+		if c.loops[i].Name == name {
+			f(&c.loops[i])
+			return
+		}
+	}
+	l := coxswain.Loop{Name: name, Namespace: "samples", Phase: "Pending", Goal: "goal of " + name}
+	f(&l)
+	c.loops = append(c.loops, l)
+}
+
+func loopFixture(t *testing.T) (*fixture, *cluster) {
+	fx := setup(t, "[team]\norchestrator = 1\n")
+	raw, err := os.ReadFile("../coxswain/testdata/states.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls, err := coxswain.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &cluster{loops: ls}
+	fx.w.Loops, fx.w.LoopAlerts = c.list, []string{"approval", "failed", "paused", "suspicious"}
+	return fx, c
+}
+
+// W1 (D102, D103)
+func TestLoopAlertsOnce(t *testing.T) {
+	fx, c := loopFixture(t)
+	fx.tick()
+	if ms := human(fx, "loop "); len(ms) != 0 {
+		t.Fatalf("the first pass mails nothing: %d", len(ms))
+	}
+	c.set("awaiting", func(l *coxswain.Loop) { l.PlanAttempt = 3 })
+	fx.clk.t = fx.clk.t.Add(time.Minute)
+	r := fx.tick()
+	ms := human(fx, "loop awaiting")
+	if len(ms) != 1 || !strings.Contains(ms[0].Subject, "awaiting approval") || !strings.Contains(ms[0].Body, "aw loop approve samples/awaiting") ||
+		ms[0].Kind != "status" || len(r.LoopEvents) != 1 {
+		t.Fatalf("re-plan: %d mails %+v, events %q", len(ms), ms, r.LoopEvents)
+	}
+	fx.clk.t = fx.clk.t.Add(time.Minute)
+	fx.tick()
+	fx.w = fx.newWatcher() // a restart
+	fx.w.Loops, fx.w.LoopAlerts = c.list, []string{"approval"}
+	fx.clk.t = fx.clk.t.Add(time.Minute)
+	fx.tick()
+	if ms := human(fx, "loop "); len(ms) != 1 {
+		t.Fatalf("again after a pass and a restart: %d", len(ms))
+	}
+}
+
+// W2
+func TestLoopAlertKinds(t *testing.T) {
+	fx, c := loopFixture(t)
+	fx.tick()
+	c.set("crashy", func(l *coxswain.Loop) { l.Phase, l.FailedReason = "Failed", "SandboxFailed" })
+	c.set("held", func(l *coxswain.Loop) { l.Phase, l.PausedReason, l.Iteration = "Paused", "BudgetExceeded", 2 })
+	fx.clk.t = fx.clk.t.Add(time.Minute)
+	fx.tick()
+	if ms := human(fx, "loop crashy"); len(ms) != 1 || !strings.Contains(ms[0].Body, "aw loop retry samples/crashy") {
+		t.Fatalf("failed: %+v", ms)
+	}
+	if ms := human(fx, "loop held"); len(ms) != 1 || !strings.Contains(ms[0].Body, "BudgetExceeded") {
+		t.Fatalf("paused: %+v", ms)
+	}
+	// A deleted Loop is forgotten, so one recreated under its name alerts again.
+	var kept []coxswain.Loop
+	for _, l := range c.loops {
+		if l.Name != "crashy" {
+			kept = append(kept, l)
+		}
+	}
+	c.loops = kept
+	fx.clk.t = fx.clk.t.Add(time.Minute)
+	fx.tick()
+	c.set("crashy", func(l *coxswain.Loop) { l.Phase, l.FailedReason = "Failed", "SandboxFailed" })
+	fx.clk.t = fx.clk.t.Add(time.Minute)
+	fx.tick()
+	if ms := human(fx, "loop crashy"); len(ms) != 2 {
+		t.Fatalf("recreated: %d mails", len(ms))
+	}
+	fx.w.LoopAlerts = []string{"approval"}
+	c.set("quiet", func(l *coxswain.Loop) { l.Phase, l.FailedReason = "Failed", "VerifyInfraFailed" })
+	fx.clk.t = fx.clk.t.Add(time.Minute)
+	fx.tick()
+	if ms := human(fx, "loop quiet"); len(ms) != 0 {
+		t.Fatal("failed isn't an alert kind any more")
+	}
+	fx.w.LoopAlerts = []string{"approval", "failed"}
+	fx.clk.t = fx.clk.t.Add(time.Minute)
+	fx.tick()
+	if ms := human(fx, "loop quiet"); len(ms) != 0 {
+		t.Fatal("an event seen while its kind was off isn't mailed later")
+	}
+}
+
+// W3: an outage is reported once and mails nothing.
+func TestLoopOutage(t *testing.T) {
+	fx, c := loopFixture(t)
+	c.err = errors.New("connection refused")
+	r := fx.tick()
+	if !strings.Contains(r.LoopsDown, "connection refused") {
+		t.Fatalf("first: %q", r.LoopsDown)
+	}
+	fx.clk.t = fx.clk.t.Add(time.Minute)
+	if r := fx.tick(); r.LoopsDown != "" {
+		t.Fatalf("reported twice: %q", r.LoopsDown)
+	}
+	c.err = nil
+	fx.clk.t = fx.clk.t.Add(time.Minute)
+	fx.tick()
+	c.err = errors.New("timeout")
+	fx.clk.t = fx.clk.t.Add(time.Minute)
+	if r := fx.tick(); !strings.Contains(r.LoopsDown, "timeout") {
+		t.Fatalf("a new outage: %q", r.LoopsDown)
+	}
+	if ms := human(fx, "loop"); len(ms) != 0 {
+		t.Fatalf("an outage mails nothing: %d", len(ms))
+	}
+}
+
+// W4 (D104)
+func TestLoopSubject(t *testing.T) {
+	fx, c := loopFixture(t)
+	fx.tick()
+	c.set(strings.Repeat("n", 50), func(l *coxswain.Loop) {
+		l.Phase, l.FailedReason = "Failed", "Bad\x1b[31m\nreason"+strings.Repeat("x", 200)
+	})
+	fx.clk.t = fx.clk.t.Add(time.Minute)
+	fx.tick()
+	ms := human(fx, "loop n")
+	if len(ms) != 1 {
+		t.Fatalf("%d mails", len(ms))
+	}
+	if s := ms[0].Subject; len([]rune(s)) > 60 || strings.ContainsAny(s, "\x1b\n") {
+		t.Fatalf("subject %q", s)
+	}
+}
+
+// W5
+func TestLoopPoll(t *testing.T) {
+	fx, c := loopFixture(t)
+	fx.w.LoopPoll = 15 * time.Second
+	fx.tick()
+	fx.clk.t = fx.clk.t.Add(5 * time.Second)
+	fx.tick()
+	if c.lists != 1 {
+		t.Fatalf("listed %d times within a poll", c.lists)
+	}
+	fx.clk.t = fx.clk.t.Add(15 * time.Second)
+	fx.tick()
+	if c.lists != 2 {
+		t.Fatalf("listed %d times after it", c.lists)
+	}
+}

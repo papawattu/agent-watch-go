@@ -2400,3 +2400,56 @@ Spec §A3.
 
 ### Known limitations
 - The log view can't switch components (`1`–`4`). Use `aw loop logs --component`.
+
+---
+
+## Cycle 23: coxswain phase A, part 3: the watcher mails Loop events
+
+Spec §A5.
+
+### Decisions made while planning
+- **D101 Watcher fields:**
+  - `Loops func() ([]coxswain.Loop, error)`, which is nil when coxswain is off;
+  - `LoopAlerts` (the configured alert kinds);
+  - `LoopPoll`, so the watcher lists at most once per poll.
+- **D102 Events, each keyed by Loop (`ns/name`):**
+  - `approval:<iteration>:<planAttempt>`
+  - `failed:<reason>`
+  - `paused:<reason>:<iteration>`
+  - `delivered`
+  - `suspicious:<iteration>`
+- **D103 What gets mailed:**
+  - Each new event that's in `LoopAlerts` mails `human` (kind `status`) once. Events not in the list are still recorded, so turning a kind on later doesn't mail its old events.
+  - The first pass after the feature is enabled records every current event without mailing (`loops_init` in `watcher.json`).
+  - A Loop that's gone is forgotten.
+  - A list error prints once per outage (`Report.LoopsDown`) and mails nothing. The next successful list ends the outage.
+- **D104 The mail:**
+  - The subject is `loop <name>: <event>`, made one printable line of at most 60 characters.
+  - The body gives the goal (as text), the event's details, and the command to act on it, e.g. `aw loop approve samples/x` or `:loops`.
+
+### Plan
+- **W1:**
+  - The first pass with 5 Loops in various states mails nothing.
+  - Loop `awaiting` re-plans (planAttempt 3): one mail, whose subject contains `awaiting approval` and whose body names `aw loop approve samples/awaiting`.
+  - The next pass mails nothing. A watcher restart (new Watcher, same state file) mails nothing.
+- **W2:** a new Loop that goes Failed/SandboxFailed mails `retry`. Paused mails. With `LoopAlerts = [approval]`, a newly Failed Loop is recorded but not mailed.
+- **W3:** a list error is reported once across two passes, then cleared when listing works again. Nothing is mailed.
+- **W4:** a goal with control characters and 200 characters gives a one-line subject of at most 60 characters.
+- **W5:** listing only happens once per `LoopPoll`.
+- **C1:** `aw watch --once` with `[coxswain]` wires `Loops` and mails human about a Loop event from the fake cluster.
+
+### Red
+- **W1–W5:** red on assertions.
+- **C1:** red on its assertion (no output). Its first green run failed on the test's own helper: `e.latest("human")` reads as an agent, so the test now reads as the human.
+
+### Green
+- **Watcher:**
+  - `watchLoops` runs once per `LoopPoll`.
+  - `loopEvents` builds the events of D102. Each body names the next command.
+  - `subjectLine` strips control characters (C0 and C1), squeezes spaces and cuts at 60 runes.
+  - State: `loops`, `loops_init`, `loops_down` and `loops_at` in `watcher.json`.
+- **`aw watch`:** wires `cx.List`, `Alert` and `Poll` when `[coxswain]` is set. It prints `mailed human: ns/name kind` and `coxswain unreachable: ...`.
+
+### Mutation spot-checks
+- **Caught:** the first-pass silence, outage-once, and recording before the kind filter.
+- **`forget` was missed at first:** no test deleted a Loop. W2 now deletes one, then recreates it under the same name, and the recreated Loop alerts again.

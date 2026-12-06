@@ -17,7 +17,7 @@ import (
 
 func (p *project) watcher(d Deps) *watch.Watcher {
 	s := p.Config.Settings
-	return &watch.Watcher{
+	w := &watch.Watcher{
 		Manager:      p.Manager,
 		Tmux:         p.Tmux,
 		Store:        p.Store,
@@ -41,6 +41,10 @@ func (p *project) watcher(d Deps) *watch.Watcher {
 		BurnAlert:    s.BurnAlert,
 		BurnFor:      s.BurnFor.D,
 	}
+	if cx, err := d.cox(p); err == nil { // D101
+		w.Loops, w.LoopAlerts, w.LoopPoll = cx.List, p.Config.Coxswain.Alert, p.Config.Coxswain.Poll.D
+	}
+	return w
 }
 
 // usageFeed reads the team's turns for the watcher's budget and burn checks, incrementally
@@ -71,6 +75,12 @@ func watcherCommand(d Deps) string {
 }
 
 func printReport(w io.Writer, r watch.Report) {
+	for _, e := range r.LoopEvents {
+		fmt.Fprintf(w, "mailed human: %s\n", e)
+	}
+	if r.LoopsDown != "" {
+		fmt.Fprintf(w, "coxswain unreachable: %s\n", r.LoopsDown)
+	}
 	for _, a := range sortedKeys(r.Synced) {
 		if v := r.Synced[a]; strings.HasPrefix(v, "skipped: ") {
 			fmt.Fprintf(w, "not syncing %s's worktree: %s\n", a, strings.TrimPrefix(v, "skipped: "))
