@@ -41,6 +41,9 @@ template = "builder"        # .aw/loops/builder.yaml (optional; defaults below)
     - the reviewer's `aw review checkout` works on that branch as on any builder's.
   - **Failed (terminal):** the task goes to `blocked` with the reason, mailed to the orchestrator. A retryable failure (`SandboxFailed`) names `aw loop retry` for the human.
   - **Paused:** the human gets the phase A mail. The task stays `in-progress`.
+  - **Stuck (D127):** a Loop in Pending, Planning or Implementing whose phase and token count haven't changed for `loop_stall` blocks its task. Unblocking deletes that Loop and runs a new round. If the Loop moves again first, unblocking leaves it running.
+  - **Gone (D127):** an in-progress task whose Loop is missing from two polls in a row is blocked. Unblocking runs a new round.
+  - **Delivery failed (D128):** aw re-runs the delivery once by itself (`kubectl-cox redeliver`). If the re-run fails too, the task is blocked, and unblocking re-runs the delivery again.
 - **D-B5 Review feedback forks** (Q5): `changes-requested` on a task owned by a coxswain agent creates a **new Loop** from the delivered branch:
   - `workspace.ref` = the delivery branch;
   - goal = the original goal, then "Review feedback to address:" and the mail's body.
@@ -62,6 +65,7 @@ git_secret = "coxswain-git-cred"   # workspace.gitCredentialSecret in the namesp
 max_loops  = 1                     # per coxswain agent
 max_rounds = 2
 loop_retention = "24h"             # how long a finished Loop aw no longer needs is kept (D126)
+loop_stall = "30m"                 # how long a Loop may make no progress before its task is blocked (D127)
 ```
 
 The template `.aw/loops/<name>.yaml` is a Loop manifest with `{{.Goal}}`, `{{.Ref}}`, `{{.Name}}` and the like. `aw init` writes a default one for agent, verify and policy settings. aw sets the fields in D-B3 and checks they survive rendering.

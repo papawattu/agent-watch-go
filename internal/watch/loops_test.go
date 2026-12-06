@@ -207,9 +207,9 @@ func TestRemoteDispatchReport(t *testing.T) {
 	problems := map[string]string{"T-1": "no Loop template .aw/loops/builder.yaml"}
 	var dispatched []string
 	var moved []string
-	var deleted []string
+	var deleted, redelivered []string
 	fx.w.Remote = func([]coxswain.Loop) RemoteResult {
-		return RemoteResult{Dispatched: dispatched, Moved: moved, Deleted: deleted, Problems: problems}
+		return RemoteResult{Dispatched: dispatched, Moved: moved, Deleted: deleted, Redelivered: redelivered, Problems: problems}
 	}
 	fx.tick()
 	if ms := human(fx, "T-1"); len(ms) != 1 || !strings.Contains(ms[0].Body, "no Loop template") {
@@ -221,12 +221,13 @@ func TestRemoteDispatchReport(t *testing.T) {
 		t.Fatalf("mailed again: %d", len(ms))
 	}
 	problems, dispatched, moved = map[string]string{}, []string{"T-1 cox-builder-1-t-1-1"}, []string{"T-2 review-request"}
-	deleted = []string{"cox-builder-1-t-1-1"}
+	deleted, redelivered = []string{"cox-builder-1-t-1-1"}, []string{"T-3 cox-builder-1-t-3-1"}
 	fx.clk.t = fx.clk.t.Add(time.Minute)
 	if r := fx.tick(); strings.Join(r.Dispatched, ",") != "T-1 cox-builder-1-t-1-1" || strings.Join(r.RemoteMoved, ",") != "T-2 review-request" ||
-		strings.Join(r.LoopsDeleted, ",") != "cox-builder-1-t-1-1" {
-		t.Fatalf("dispatched: %+v %+v %+v", r.Dispatched, r.RemoteMoved, r.LoopsDeleted)
+		strings.Join(r.LoopsDeleted, ",") != "cox-builder-1-t-1-1" || strings.Join(r.Redelivered, ",") != "T-3 cox-builder-1-t-3-1" {
+		t.Fatalf("dispatched: %+v %+v %+v %+v", r.Dispatched, r.RemoteMoved, r.LoopsDeleted, r.Redelivered)
 	}
+	redelivered = nil
 	// D126: an old Loop that can't be deleted is reported as that, not as a dispatch.
 	deleted, problems = nil, map[string]string{"loop cox-builder-1-t-1-1": "forbidden"}
 	fx.clk.t = fx.clk.t.Add(time.Minute)

@@ -2733,3 +2733,61 @@ The gap: when a remote task's Loop fails, D118 blocks the task. When the human u
   - **active** survived at first: the fixture made every Loop's creation an hour before its last activity, so age-from-creation kept the young Loop too. The fixture now creates Loops 48h before their activity, and active is caught.
   - **wiredel, keepwire and default** survived until C5 was added.
   - **delmail** survived until the test checked the mail body as well as the subject.
+
+---
+
+## Cycle 29: stuck and missing Loops, and failed deliveries (D127, D128)
+
+- **The gap.** Two failures on 2026-12-06 that aw didn't notice, both needing a person to step in:
+  - T-22's Loop sat in Implementing forever. coxswain kept re-reading an empty claim; T-24 is filed against coxswain.
+  - T-18's and T-23's deliveries failed on the deliver/egress-proxy race (T-21). A Succeeded Loop whose delivery failed left its task in-progress, with nothing saying so.
+
+### D127: stuck and missing Loops
+- **Progress.** The dispatcher notes each Loop's phase and token count, and when either last changed. The note is in memory: a watcher restart starts the clock again, which only delays detection.
+- **Stuck.** A Loop in Pending, Planning or Implementing that hasn't moved for `[coxswain] loop_stall` (default 30m) blocks its task. The mail says how long, the phase and the tokens, and points at `aw loop logs`.
+  - The other phases aren't checked: AwaitingApproval and Paused wait on the human, Verifying has its own Job deadline, and the rest are over.
+  - Unblocking deletes the stuck Loop, then runs the next round. Deleting it first means max_loops doesn't count it against the new round.
+  - If the Loop moves again before the unblock, unblocking leaves it running.
+- **Gone.** An in-progress task with a dispatched round whose Loop is missing from two passes in a row is blocked. Two passes, because a Loop created in a pass isn't in that pass's list. Unblocking runs the next round.
+- D122's retry case now covers all three: Failed, stuck, and gone.
+
+### D128: failed deliveries
+- `coxswain.Loop` gains DeliveryFailed (the Delivered condition is False with reason DeliveryFailed) and DeliveryAt (that condition's lastTransitionTime).
+- **Retry once.** A Succeeded Loop whose delivery failed is redelivered once (`kubectl-cox redeliver`). The report says "T-n: re-ran the failed delivery of Loop X".
+- **Waiting.** While the condition still shows a failure from before the redeliver, aw waits.
+- **Second failure.** A failure newer than the redeliver blocks the task. Unblocking redelivers again, through `Board.Retry`. That records a `retry` event, so the unblock isn't acted on twice.
+
+### Tests
+- **S1 TestLoopGone:**
+  - one missing pass is fine, the second blocks;
+  - the mail names the Loop;
+  - unblocking runs round 2, and its first pass doesn't count it as gone;
+  - seeing the Loop again resets the count.
+- **S2 TestLoopStalls:**
+  - progress at 20m resets the clock, so 29m later the Loop isn't stuck but 31m later it is;
+  - the mail;
+  - no second block;
+  - unblocking deletes the Loop and runs round 2;
+  - 2h in AwaitingApproval isn't stuck, and a new phase counts as progress;
+  - a Loop that moved after its task was blocked isn't replaced on unblock.
+- **R1 TestRedeliver:**
+  - redeliver once;
+  - wait on the old failure;
+  - block on a newer failure;
+  - unblocking redelivers once, and only once.
+- **Other packages:**
+  - TestDecode covers DeliveryFailed and DeliveryAt, and that a status other than False isn't a failure;
+  - TestCoxswainSettings checks the loop_stall and loop_retention defaults, and that they can be set;
+  - TestDispatcherSettings checks the watcher's dispatcher gets both;
+  - TestWatchDispatches checks `aw watch --once` re-runs a failed delivery;
+  - TestRemoteDispatchReport checks Redelivered reaches the report.
+
+### Results
+- **Red:** with the scaffold in place (the Loop and config fields, no behaviour), S1, S2, R1 and TestDecode went red on their assertions.
+- **Mutants caught:** twice, reset, tokens, phases, stall0, nodelete, busy, unblockredeliver, memo, retryevent, goneretry, wire, print, report, default.
+  - **phase** survived until S2 checked the pass where the phase changes.
+  - **after** didn't compile at first, and is caught once rewritten.
+  - **missingreset** survived until S1 checked round 2's first pass.
+  - **decode** survived until the Unknown-status case was added.
+  - **stallwire** survived until TestDispatcherSettings was added.
+- **Removed:** resetting the missing count on a first dispatch was redundant, since the count already resets while a task isn't in progress.

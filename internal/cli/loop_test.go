@@ -271,6 +271,22 @@ func TestWatchDispatches(t *testing.T) {
 		t.Fatalf("no kubectl create in %q", e.ran)
 	}
 
+	// R2 (D128): its delivery failed; the watcher re-runs it.
+	e.cluster["kubectl --context kc get loops.coxswain.wattu.com -n aw-cox -o json"] = []byte(`{"items":[{"metadata":{"name":"cox-builder-1-t-1-1","namespace":"aw-cox",
+		"labels":{"agent-watch/task":"T-1","agent-watch/agent":"cox-builder-1"}},
+		"status":{"phase":"Succeeded","conditions":[{"type":"Delivered","status":"False","reason":"DeliveryFailed","lastTransitionTime":"2026-12-06T10:00:00Z"}]}}]}`)
+	e.clk = e.clk.Add(time.Minute)
+	if out = e.run("", "watch", "--once"); !strings.Contains(out, "T-1: re-ran the failed delivery of Loop cox-builder-1-t-1-1") {
+		t.Fatalf("redeliver: %s", out)
+	}
+	var redelivered bool
+	for _, a := range e.ran {
+		redelivered = redelivered || strings.Join(a, " ") == "kubectl-cox --context kc -n aw-cox redeliver cox-builder-1-t-1-1"
+	}
+	if !redelivered {
+		t.Fatalf("no kubectl-cox redeliver in %q", e.ran)
+	}
+
 	// C2 (cycle 26): the Loop delivers; the next pass fetches its branch and asks for review.
 	const br = "aw/cox-builder-1/cox-builder-1-t-1-1-0123abcd"
 	e.git(e.root, "push", "-q", "cox", "main:refs/heads/"+br)
@@ -388,5 +404,22 @@ func TestWatchCleansUpLoops(t *testing.T) {
 	out := e.run("", "watch", "--once")
 	if !strings.Contains(out, "deleted old Loop cox-builder-1-t-1-1") || strings.Contains(out, "t-2-1") {
 		t.Fatalf("watch: %s", out)
+	}
+}
+
+// The watcher's dispatcher gets loop_stall and loop_retention from aw.toml (D126, D127).
+func TestDispatcherSettings(t *testing.T) {
+	e := gitProject(t)
+	os.WriteFile(filepath.Join(e.root, ".aw", "aw.toml"), []byte("[team]\norchestrator = 1\n"+
+		"[[agent]]\nname = \"cox-builder-1\"\npersona = \"builder\"\nruntime = \"coxswain\"\n"+
+		"[coxswain]\ncontext = \"kc\"\nnamespaces = [\"aw-cox\"]\nrepo = \"https://github.com/o/r.git\"\ngit_remote = \"cox\"\n"+
+		"loop_stall = \"45m\"\nloop_retention = \"3h\"\n"), 0o644)
+	d := e.deps("", &bytes.Buffer{}, &bytes.Buffer{}, "")
+	p, err := d.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disp := p.dispatcher(nil, d.Now); disp.Stall != 45*time.Minute || disp.Keep != 3*time.Hour {
+		t.Fatalf("stall %v, keep %v", disp.Stall, disp.Keep)
 	}
 }

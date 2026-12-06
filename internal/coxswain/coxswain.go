@@ -19,10 +19,12 @@ type Loop struct {
 	Created, Active                    time.Time // creation; status.progress.lastActivityTime
 	Iteration, PlanAttempt, Tokens     int
 	PausedFrom, PausedReason           string
-	Blocked, Rejection, Judge          string // progress.blockedReason, approval.lastRejectionReason, judgeSummary
-	Branch, PR, Cost                   string // delivery.branch, delivery.prURL, budget.costUsd
-	FailedReason                       string // the Failed condition's reason, when it's True
-	Delivered, Suspicious              bool   // the Delivered and VerifySuspicious conditions
+	Blocked, Rejection, Judge          string    // progress.blockedReason, approval.lastRejectionReason, judgeSummary
+	Branch, PR, Cost                   string    // delivery.branch, delivery.prURL, budget.costUsd
+	FailedReason                       string    // the Failed condition's reason, when it's True
+	Delivered, Suspicious              bool      // the Delivered and VerifySuspicious conditions
+	DeliveryFailed                     bool      // the Delivered condition is False with reason DeliveryFailed (D128)
+	DeliveryAt                         time.Time // when the Delivered condition last changed
 	Labels                             map[string]string
 }
 
@@ -73,7 +75,10 @@ type wire struct {
 				PromptTokens, CompletionTokens int
 				CostUsd                        string
 			}
-			Conditions []struct{ Type, Status, Reason string }
+			Conditions []struct {
+				Type, Status, Reason string
+				LastTransitionTime   time.Time
+			}
 		}
 	}
 }
@@ -101,6 +106,10 @@ func Decode(raw []byte) ([]Loop, error) {
 			l.Branch, l.PR = s.Delivery.Branch, s.Delivery.PRURL
 			l.Tokens, l.Cost = s.Budget.PromptTokens+s.Budget.CompletionTokens, s.Budget.CostUsd
 			for _, c := range s.Conditions {
+				if c.Type == "Delivered" {
+					l.DeliveryAt = c.LastTransitionTime
+					l.DeliveryFailed = c.Status == "False" && c.Reason == "DeliveryFailed"
+				}
 				if c.Status != "True" {
 					continue
 				}

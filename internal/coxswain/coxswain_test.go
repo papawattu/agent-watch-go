@@ -71,6 +71,20 @@ func TestDecode(t *testing.T) {
 	if f := m["fresh"]; f.Phase != "Pending" || f.Iteration != 0 {
 		t.Fatalf("no status: %+v", f)
 	}
+	// D128: a failed delivery, and when it happened.
+	if ls, _ := Decode([]byte(`{"items":[{"metadata":{"name":"df"},"status":{"phase":"Succeeded","conditions":[
+		{"type":"Verifying","status":"False","reason":"DeliveryFailed","lastTransitionTime":"2026-12-06T15:44:20Z"},
+		{"type":"Delivered","status":"False","reason":"DeliveryFailed","lastTransitionTime":"2026-12-06T15:44:21Z"}]}}]}`)); len(ls) != 1 ||
+		!ls[0].DeliveryFailed || ls[0].Delivered || !ls[0].DeliveryAt.Equal(time.Date(2026, 12, 6, 15, 44, 21, 0, time.UTC)) {
+		t.Fatalf("delivery failed: %+v", ls)
+	}
+	if ls, _ := Decode([]byte(`{"items":[{"metadata":{"name":"rd"},"status":{"phase":"Succeeded","conditions":[
+		{"type":"Delivered","status":"Unknown","reason":"DeliveryFailed"}]}}]}`)); ls[0].DeliveryFailed {
+		t.Fatalf("a Delivered condition that isn't False isn't a failure: %+v", ls)
+	}
+	if d := m["delivered"]; d.DeliveryFailed {
+		t.Fatalf("delivered isn't a failed delivery: %+v", d)
+	}
 	if ls, _ := Decode([]byte(`{"items":[{"metadata":{"name":"new"},"status":{}}]}`)); len(ls) != 1 || ls[0].Phase != "Pending" {
 		t.Fatalf("an empty status is Pending: %+v", ls)
 	}

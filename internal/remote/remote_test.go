@@ -603,3 +603,156 @@ func TestPurge(t *testing.T) {
 		t.Fatalf("fork with no Loops left: %+v", res)
 	}
 }
+
+// S1 (D127): a remote task whose Loop is gone from the cluster, two passes running, is blocked;
+// unblocking it runs the next round.
+func TestLoopGone(t *testing.T) {
+	f := setup(t, true)
+	f.task("Add a flag", "", "cox-builder-1")
+	if res := f.d.Pass(nil); len(res.Dispatched) != 1 {
+		t.Fatalf("dispatch: %+v", res)
+	}
+	if res := f.d.Pass(nil); len(res.Moved) != 0 || f.state("T-1").State != task.InProgress {
+		t.Fatalf("one pass without the Loop blocked: %+v", res)
+	}
+	res := f.d.Pass(nil)
+	if strings.Join(res.Moved, ",") != "T-1 blocked" || f.state("T-1").State != task.Blocked {
+		t.Fatalf("gone: %+v %s", res, f.state("T-1").State)
+	}
+	if ms := f.inbox("orchestrator", "blocked"); len(ms) != 1 || !strings.Contains(ms[0].Body, "cox-builder-1-t-1-1 is gone") {
+		t.Fatalf("mail: %+v", ms)
+	}
+	if _, err := f.d.Tasks.Unblock(task.Human, "T-1"); err != nil {
+		t.Fatal(err)
+	}
+	if res = f.d.Pass(nil); strings.Join(res.Dispatched, ",") != "T-1 cox-builder-1-t-1-2" {
+		t.Fatalf("unblock: %+v", res)
+	}
+	// The Loop showing up again resets the count.
+	l2 := active("cox-builder-1-t-1-2", "cox-builder-1", "T-1", "Implementing")
+	if res = f.d.Pass(nil); len(res.Moved) != 0 {
+		t.Fatalf("the new round's first pass: %+v", res) // its Loop wasn't in that pass's list yet
+	}
+	f.d.Pass([]coxswain.Loop{l2})
+	if res = f.d.Pass(nil); len(res.Moved) != 0 {
+		t.Fatalf("missing once after being seen: %+v", res)
+	}
+}
+
+// S2 (D127): a Loop whose phase and tokens don't change for loop_stall blocks its task, once.
+// Unblocking deletes the stuck Loop and runs the next round; if it moved again meanwhile,
+// unblocking leaves it be.
+func TestLoopStalls(t *testing.T) {
+	f := setup(t, true)
+	f.d.Stall = 30 * time.Minute
+	f.d.Now = func() time.Time { return f.clk }
+	f.task("Add a flag", "", "cox-builder-1")
+	f.d.Pass(nil)
+	l := active("cox-builder-1-t-1-1", "cox-builder-1", "T-1", "Implementing")
+	l.Tokens = 100
+	pass := func(after time.Duration, ls ...coxswain.Loop) Result {
+		f.clk = f.clk.Add(after)
+		return f.d.Pass(ls)
+	}
+	pass(0, l)
+	l.Tokens = 200 // progress
+	if res := pass(20*time.Minute, l); len(res.Moved) != 0 {
+		t.Fatalf("moving: %+v", res)
+	}
+	if res := pass(29*time.Minute, l); len(res.Moved) != 0 {
+		t.Fatalf("29m: %+v", res)
+	}
+	res := pass(2*time.Minute, l)
+	if strings.Join(res.Moved, ",") != "T-1 blocked" || f.state("T-1").State != task.Blocked {
+		t.Fatalf("stalled 31m: %+v", res)
+	}
+	ms := f.inbox("orchestrator", "blocked")
+	if len(ms) != 1 || !strings.Contains(ms[0].Body, "no progress for 31m") || !strings.Contains(ms[0].Body, "Implementing") ||
+		!strings.Contains(ms[0].Body, "Unblocking T-1 deletes") {
+		t.Fatalf("mail: %+v", ms)
+	}
+	if res = pass(time.Hour, l); len(res.Moved) != 0 {
+		t.Fatalf("blocked again: %+v", res)
+	}
+	f.d.Tasks.Unblock(task.Human, "T-1")
+	res = pass(time.Minute, l)
+	if strings.Join(res.Dispatched, ",") != "T-1 cox-builder-1-t-1-2" || len(f.deletes()) != 1 ||
+		!strings.Contains(f.deletes()[0], " delete "+coxswain.Resource+" cox-builder-1-t-1-1 ") {
+		t.Fatalf("unblock: %+v, deletes %q", res, f.deletes())
+	}
+
+	// A Loop waiting on the human isn't stalled; one that moves after its task is blocked carries on.
+	g := setup(t, true)
+	g.d.Stall = 30 * time.Minute
+	g.d.Now = func() time.Time { return g.clk }
+	g.task("Add a flag", "", "cox-builder-1")
+	g.d.Pass(nil)
+	w := active("cox-builder-1-t-1-1", "cox-builder-1", "T-1", "AwaitingApproval")
+	g.d.Pass([]coxswain.Loop{w})
+	g.clk = g.clk.Add(2 * time.Hour)
+	if res := g.d.Pass([]coxswain.Loop{w}); len(res.Moved) != 0 {
+		t.Fatalf("awaiting approval for 2h: %+v", res)
+	}
+	w.Phase = "Implementing" // a new phase is progress, even with the same tokens
+	if res := g.d.Pass([]coxswain.Loop{w}); len(res.Moved) != 0 {
+		t.Fatalf("approved after 2h: %+v", res)
+	}
+	g.clk = g.clk.Add(31 * time.Minute)
+	g.d.Pass([]coxswain.Loop{w})
+	g.d.Tasks.Unblock(task.Human, "T-1")
+	w.Tokens = 5
+	g.clk = g.clk.Add(time.Minute)
+	if res := g.d.Pass([]coxswain.Loop{w}); len(res.Dispatched) != 0 || len(g.deletes()) != 0 || g.state("T-1").State != task.InProgress {
+		t.Fatalf("moved after blocking: %+v, deletes %q, %s", res, g.deletes(), g.state("T-1").State)
+	}
+}
+
+// R1 (D128): a Loop whose delivery failed is redelivered once; failing again after that blocks
+// its task.
+func TestRedeliver(t *testing.T) {
+	f := setup(t, true)
+	f.d.Now = func() time.Time { return f.clk }
+	f.task("Add a flag", "", "cox-builder-1")
+	f.d.Pass(nil)
+	l := active("cox-builder-1-t-1-1", "cox-builder-1", "T-1", "Succeeded")
+	l.DeliveryFailed, l.DeliveryAt = true, f.clk.Add(-time.Minute)
+	res := f.d.Pass([]coxswain.Loop{l})
+	redeliver := func() (n int) {
+		for _, a := range f.ran {
+			if strings.Join(a, " ") == "kubectl-cox --context kc -n aw-cox redeliver cox-builder-1-t-1-1" {
+				n++
+			}
+		}
+		return n
+	}
+	if strings.Join(res.Redelivered, ",") != "T-1 cox-builder-1-t-1-1" || redeliver() != 1 || f.state("T-1").State != task.InProgress {
+		t.Fatalf("redeliver: %+v, ran %q", res, f.ran)
+	}
+	// The same old failure on the next pass: nothing more.
+	f.clk = f.clk.Add(time.Minute)
+	if res = f.d.Pass([]coxswain.Loop{l}); len(res.Redelivered)+len(res.Moved) != 0 || redeliver() != 1 {
+		t.Fatalf("waiting for the redeliver: %+v", res)
+	}
+	// It failed again: blocked, with how to retry by hand.
+	l.DeliveryAt = f.clk
+	f.clk = f.clk.Add(time.Minute)
+	res = f.d.Pass([]coxswain.Loop{l})
+	if strings.Join(res.Moved, ",") != "T-1 blocked" || redeliver() != 1 {
+		t.Fatalf("failed again: %+v", res)
+	}
+	if ms := f.inbox("orchestrator", "blocked"); len(ms) != 1 || !strings.Contains(ms[0].Body, "delivery failed again") ||
+		!strings.Contains(ms[0].Body, "Unblocking T-1 re-runs its delivery") {
+		t.Fatalf("mail: %+v", ms)
+	}
+	// Unblocking re-runs it once more, and only once.
+	f.d.Tasks.Unblock(task.Human, "T-1")
+	f.clk = f.clk.Add(time.Minute)
+	if res = f.d.Pass([]coxswain.Loop{l}); strings.Join(res.Redelivered, ",") != "T-1 cox-builder-1-t-1-1" || redeliver() != 2 ||
+		f.state("T-1").State != task.InProgress {
+		t.Fatalf("unblock: %+v (%d)", res, redeliver())
+	}
+	f.clk = f.clk.Add(time.Minute)
+	if res = f.d.Pass([]coxswain.Loop{l}); len(res.Redelivered)+len(res.Moved) != 0 || redeliver() != 2 {
+		t.Fatalf("after the unblock's redeliver: %+v (%d)", res, redeliver())
+	}
+}

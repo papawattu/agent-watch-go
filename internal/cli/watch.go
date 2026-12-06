@@ -49,7 +49,7 @@ func (p *project) watcher(d Deps) *watch.Watcher {
 			disp := p.dispatcher(cx, d.Now)
 			w.Remote = func(ls []coxswain.Loop) watch.RemoteResult {
 				r := disp.Pass(ls)
-				return watch.RemoteResult{Dispatched: r.Dispatched, Moved: r.Moved, Deleted: r.Deleted, Problems: r.Problems}
+				return watch.RemoteResult{Dispatched: r.Dispatched, Moved: r.Moved, Deleted: r.Deleted, Redelivered: r.Redelivered, Problems: r.Problems}
 			}
 		}
 	}
@@ -101,6 +101,10 @@ func printReport(w io.Writer, r watch.Report) {
 			continue
 		}
 		fmt.Fprintf(w, "not dispatched %s: %s\n", id, r.NotDispatched[id])
+	}
+	for _, x := range r.Redelivered {
+		id, loop, _ := strings.Cut(x, " ")
+		fmt.Fprintf(w, "%s: re-ran the failed delivery of Loop %s\n", id, loop)
 	}
 	for _, name := range r.LoopsDeleted {
 		fmt.Fprintf(w, "deleted old Loop %s\n", name)
@@ -207,7 +211,7 @@ func watchCmd(d Deps) *cobra.Command {
 func (p *project) dispatcher(cx *coxswain.Client, now func() time.Time) *remote.Dispatcher {
 	return &remote.Dispatcher{Config: p.Config, Root: p.Root, Home: p.Home, Project: p.Config.Settings.Project,
 		Tasks: p.Tasks, Mail: p.Store, ReportTo: p.holders("task.manage"), Client: cx,
-		Keep: p.Config.Coxswain.LoopRetention.D, Now: now}
+		Keep: p.Config.Coxswain.LoopRetention.D, Stall: p.Config.Coxswain.LoopStall.D, Now: now}
 }
 
 // hasRemote reports whether any agent runs on coxswain.

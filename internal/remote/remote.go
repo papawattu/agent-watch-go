@@ -37,17 +37,33 @@ type Dispatcher struct {
 	Mail                *mail.Store
 	ReportTo            []string // who hears that a task is blocked (the task.manage holders)
 	Client              *coxswain.Client
-	Keep                time.Duration    // how long a finished Loop aw no longer needs is kept (D126); 0 = no cleanup
-	Now                 func() time.Time // nil = time.Now
-	deleted             map[string]bool  // Loops already deleted, which coxswain may still list
+	Keep                time.Duration        // how long a finished Loop aw no longer needs is kept (D126); 0 = no cleanup
+	Stall               time.Duration        // how long a Loop may make no progress before its task is blocked (D127); 0 = never
+	Now                 func() time.Time     // nil = time.Now
+	deleted             map[string]bool      // Loops already deleted, which coxswain may still list
+	progress            map[string]progress  // by Loop: when it last moved (D127)
+	missing             map[string]int       // by agent/task: passes in a row its Loop wasn't listed (D127)
+	redelivered         map[string]time.Time // by Loop: when aw re-ran its delivery (D128)
 }
+
+// progress is a Loop's phase and tokens, and when either last changed.
+type progress struct {
+	phase  string
+	tokens int
+	since  time.Time
+}
+
+// stallPhases are the phases a Loop moves through on its own; the others wait on the human,
+// have their own deadline (Verifying) or are over.
+var stallPhases = map[string]bool{"Pending": true, "Planning": true, "Implementing": true}
 
 // Result is what one Pass did: "T-n loop-name" per dispatch, and problems by task.
 type Result struct {
-	Dispatched []string
-	Moved      []string // "T-n <kind>" per task move sent as its agent (D117-D119)
-	Deleted    []string // old Loops deleted (D126)
-	Problems   map[string]string
+	Dispatched  []string
+	Moved       []string // "T-n <kind>" per task move sent as its agent (D117-D119)
+	Deleted     []string // old Loops deleted (D126)
+	Redelivered []string // "T-n loop-name" per Loop whose failed delivery aw re-ran (D128)
+	Problems    map[string]string
 }
 
 func finished(phase string) bool { return phase == "Succeeded" || phase == "Failed" }
@@ -62,6 +78,8 @@ func (d *Dispatcher) Pass(loops []coxswain.Loop) Result {
 	}
 	active, rounds := map[string]int{}, map[string]int{}
 	current := map[string]coxswain.Loop{} // agent/task -> the Loop of its highest round (D116)
+	now := d.now()
+	d.track(loops, now)
 	for _, l := range loops {
 		a := l.Labels[coxswain.AgentLabel]
 		if a == "" {
@@ -91,25 +109,77 @@ func (d *Dispatcher) Pass(loops []coxswain.Loop) Result {
 		n := max(rounds[key], d.recorded(a.Name, t.ID)) // D126: deleted rounds still count
 		// D126: a task whose rounds were all deleted has a finished previous round.
 		prevDone := has && finished(l.Phase) || !has && n > 0
+		gone := d.gone(key, t.State == task.InProgress && !has && n > 0) // D127
+		stalled := t.State == task.InProgress && has && d.stalled(l, now)
 		var kind string
 		var err error
 		switch {
 		case t.State == task.InProgress && has && l.Delivered:
 			kind, err = "review-request", d.delivered(*a, t, l)
-		case t.State == task.InProgress && has && l.Phase == "Failed" && unblocked(t):
-			if active[a.Name] >= x.MaxLoops {
+		case t.State == task.InProgress && unblocked(t) && (has && l.Phase == "Failed" || gone || stalled):
+			// D122, D127: unblocking runs the next round; a stuck Loop is deleted to make way.
+			busy := active[a.Name]
+			if stalled {
+				busy--
+			}
+			if busy >= x.MaxLoops {
 				continue
 			}
-			name := strings.ToLower(fmt.Sprintf("%s-%s-%d", a.Name, t.ID, round(l.Name)+1)) // D122
+			if stalled {
+				if err := d.delete(l); err != nil {
+					res.Problems[t.ID] = fmt.Sprintf("deleting stuck Loop %s: %v", l.Name, err)
+					continue
+				}
+				active[a.Name]--
+			}
+			name := strings.ToLower(fmt.Sprintf("%s-%s-%d", a.Name, t.ID, n+1))
 			if _, err := d.Tasks.Retry(a.Name, t.ID, func(t *task.Task) error { return d.dispatch(*a, t, name) }); err != nil {
 				res.Problems[t.ID] = err.Error()
 				continue
 			}
+			delete(d.missing, key)
 			active[a.Name]++
 			res.Dispatched = append(res.Dispatched, t.ID+" "+name)
 			continue
 		case t.State == task.InProgress && has && l.Phase == "Failed":
 			kind, err = "blocked", d.failed(*a, t, l)
+		case gone:
+			last := strings.ToLower(fmt.Sprintf("%s-%s-%d", a.Name, t.ID, n))
+			kind, err = "blocked", d.block(*a, t, fmt.Sprintf("its coxswain Loop %s is gone from the cluster: something deleted it before it finished. "+
+				"Unblocking %s runs a new round.", last, t.ID))
+		case stalled:
+			p := d.progress[l.Namespace+"/"+l.Name]
+			kind, err = "blocked", d.block(*a, t, fmt.Sprintf("its coxswain Loop %s has made no progress for %s in phase %s (%d tokens): it may be stuck. "+
+				"Look at it with `aw loop logs %s`. Unblocking %s deletes that Loop and runs a new round; if the Loop moves again first, unblocking leaves it running.",
+				l.Name, minutes(now.Sub(p.since)), l.Phase, l.Tokens, l.Name, t.ID))
+		case t.State == task.InProgress && has && l.Phase == "Succeeded" && l.DeliveryFailed:
+			// D128: re-run a failed delivery once by itself, and again when the task is unblocked.
+			k := l.Namespace + "/" + l.Name
+			at, done := d.redelivered[k]
+			switch {
+			case !done, unblocked(t):
+				redeliver := func(*task.Task) error { _, err := d.Client.Cox(l.Namespace, "redeliver", l.Name); return err }
+				if done {
+					_, err = d.Tasks.Retry(a.Name, t.ID, redeliver)
+				} else {
+					err = redeliver(t)
+				}
+				if err != nil {
+					res.Problems[t.ID] = fmt.Sprintf("redelivering Loop %s: %v", l.Name, err)
+					continue
+				}
+				if d.redelivered == nil {
+					d.redelivered = map[string]time.Time{}
+				}
+				d.redelivered[k] = now
+				res.Redelivered = append(res.Redelivered, t.ID+" "+l.Name)
+				continue
+			case l.DeliveryAt.After(at):
+				kind, err = "blocked", d.block(*a, t, fmt.Sprintf("its coxswain Loop %s verified, but its delivery failed again after aw re-ran it. "+
+					"Look at `aw loop logs %s --component deliver`. Unblocking %s re-runs its delivery.", l.Name, l.Name, t.ID))
+			default:
+				continue // the re-run delivery hasn't finished
+			}
 		case t.State == task.ChangesRequested && prevDone && n-1 >= x.MaxRounds:
 			kind, err = "blocked", d.block(*a, t, fmt.Sprintf("changes requested after %d review round(s); max_rounds is %d, so a person should look at it", n-1, x.MaxRounds))
 		case (t.State == task.Assigned || t.State == task.ChangesRequested && prevDone) && active[a.Name] < x.MaxLoops:
@@ -162,14 +232,59 @@ func (d *Dispatcher) Purge(loops []coxswain.Loop, all, dryRun bool) ([]string, e
 	return out, nil
 }
 
+func (d *Dispatcher) now() time.Time {
+	if d.Now != nil {
+		return d.Now()
+	}
+	return time.Now()
+}
+
+// track notes when each Loop last moved: a change of phase or tokens (D127).
+func (d *Dispatcher) track(loops []coxswain.Loop, now time.Time) {
+	seen := map[string]progress{}
+	for _, l := range loops {
+		k := l.Namespace + "/" + l.Name
+		p, ok := d.progress[k]
+		if !ok || p.phase != l.Phase || p.tokens != l.Tokens {
+			p = progress{phase: l.Phase, tokens: l.Tokens, since: now}
+		}
+		seen[k] = p
+	}
+	d.progress = seen
+}
+
+// stalled reports whether a Loop that should be moving on its own hasn't for d.Stall (D127).
+func (d *Dispatcher) stalled(l coxswain.Loop, now time.Time) bool {
+	p, ok := d.progress[l.Namespace+"/"+l.Name]
+	return d.Stall > 0 && ok && stallPhases[l.Phase] && now.Sub(p.since) >= d.Stall
+}
+
+// gone counts the passes in a row a task's Loop was missing; two make it gone (D127). One isn't
+// enough: a Loop created this pass isn't in this pass's list.
+func (d *Dispatcher) gone(key string, missing bool) bool {
+	if !missing {
+		delete(d.missing, key)
+		return false
+	}
+	if d.missing == nil {
+		d.missing = map[string]int{}
+	}
+	d.missing[key]++
+	return d.missing[key] >= 2
+}
+
+func minutes(d time.Duration) string {
+	if d >= 2*time.Hour {
+		return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
+	}
+	return fmt.Sprintf("%dm", int(d.Minutes()))
+}
+
 // old is this project's finished Loops that aw no longer needs and that have been finished for
 // keep (D126): ones a later round of their task replaced, and ones whose task is over or gone.
 // An open task's latest round is kept unless all: aw retries, redelivers and forks from it.
 func (d *Dispatcher) old(loops []coxswain.Loop, tasks []*task.Task, keep time.Duration, all bool) []coxswain.Loop {
-	now := time.Now
-	if d.Now != nil {
-		now = d.Now
-	}
+	now := d.now
 	byID := map[string]*task.Task{}
 	for _, t := range tasks {
 		byID[t.ID] = t

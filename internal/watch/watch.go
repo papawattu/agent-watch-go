@@ -122,6 +122,7 @@ type Report struct {
 	RemoteMoved   []string            // "T-n <kind>" per task move sent as a remote agent (D117-D119)
 	NotDispatched map[string]string   // remote agents' tasks that couldn't be dispatched, and why (D111)
 	LoopsDeleted  []string            // old Loops the dispatcher deleted (D126)
+	Redelivered   []string            // "T-n loop-name" per remote Loop whose failed delivery was re-run (D128)
 	LoopsDown     string              // a new coxswain outage, reported once (D103)
 	Synced        map[string]string   // qa worktrees moved (the commit) or newly skipped ("skipped: why") (D90)
 	Scheduled     []string            // crashed, restart scheduled
@@ -1076,6 +1077,7 @@ func (w *Watcher) watchLoops(st *state, now time.Time, r *Report) error {
 // RemoteResult is what one dispatcher pass did (D109, D117-D119, D126).
 type RemoteResult struct {
 	Dispatched, Moved, Deleted []string
+	Redelivered                []string          // "T-n loop-name" per failed delivery re-run (D128)
 	Problems                   map[string]string // by task ID, or "loop <name>" for a Loop that couldn't be deleted
 }
 
@@ -1089,6 +1091,7 @@ func (w *Watcher) remote(st *state, ls []coxswain.Loop, r *Report) error {
 	r.Dispatched = append(r.Dispatched, rr.Dispatched...)
 	r.RemoteMoved = append(r.RemoteMoved, rr.Moved...)
 	r.LoopsDeleted = append(r.LoopsDeleted, rr.Deleted...)
+	r.Redelivered = append(r.Redelivered, rr.Redelivered...)
 	r.NotDispatched = problems
 	var now []string
 	for _, id := range slices.Sorted(maps.Keys(problems)) {

@@ -99,6 +99,8 @@ type Coxswain struct {
 	MaxRounds int    `toml:"max_rounds"`
 	// LoopRetention is how long a finished Loop aw no longer needs is kept, for its logs (D126).
 	LoopRetention Duration `toml:"loop_retention"`
+	// LoopStall is how long a remote task's Loop may make no progress before aw blocks the task (D127).
+	LoopStall Duration `toml:"loop_stall"`
 }
 
 // LoopAlerts are the Loop events the watcher can mail about.
@@ -193,6 +195,9 @@ func Parse(data []byte, personas map[string]*persona.Persona) (*Config, error) {
 		}
 		if x.MaxLoops == 0 {
 			x.MaxLoops = 1
+		}
+		if x.LoopStall.D == 0 {
+			x.LoopStall.D = 30 * time.Minute
 		}
 		if x.LoopRetention.D == 0 {
 			x.LoopRetention.D = 24 * time.Hour
