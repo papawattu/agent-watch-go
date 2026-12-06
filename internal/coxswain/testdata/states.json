@@ -1,0 +1,305 @@
+{
+ "apiVersion": "v1",
+ "kind": "List",
+ "items": [
+  {
+   "apiVersion": "coxswain.wattu.com/v1alpha1",
+   "kind": "Loop",
+   "metadata": {
+    "annotations": {},
+    "creationTimestamp": "2026-12-04T09:31:42Z",
+    "finalizers": [
+     "coxswain.wattu.com/checkpoints"
+    ],
+    "generation": 1,
+    "name": "awaiting",
+    "namespace": "samples",
+    "resourceVersion": "11437498",
+    "uid": "a3097676-1271-4066-b0e5-fc5f987516b7",
+    "labels": {}
+   },
+   "spec": {
+    "agent": {
+     "endpointSecretRef": "f53-model",
+     "model": "qwen3.8-27b",
+     "modelEndpoint": "192.168.1.20:8000"
+    },
+    "checkpoints": "BestEffort",
+    "goal": "Fix Round in round.go so it rounds half away from zero. The test suite (round_test.go) is currently red and is a protected path: do not change or weaken any test file. Make `go test ./...` pass on the tests as written.",
+    "loop": {
+     "maxIterations": 3,
+     "stallAction": "Fail"
+    },
+    "verify": {
+     "acceptanceChecks": [
+      "go build -o /tmp/gocli ./...",
+      "go vet ./...",
+      "go test ./..."
+     ],
+     "image": "docker.io/library/golang:1.26",
+     "onVerifyFail": "Implement",
+     "preset": "go",
+     "protectedPaths": [
+      "round_test.go",
+      "main_test.go"
+     ]
+    },
+    "workspace": {
+     "gitCredentialSecret": "samples-git-cred",
+     "ref": "initial",
+     "repo": "http://gitea.samples.svc:3000/samples/gocli.git"
+    }
+   },
+   "status": {
+    "phase": "AwaitingApproval",
+    "iteration": 1,
+    "planAttempt": 2,
+    "approval": {
+     "lastRejectionReason": "too broad"
+    },
+    "progress": {
+     "lastActivityTime": "2026-12-06T08:00:00Z"
+    }
+   }
+  },
+  {
+   "apiVersion": "coxswain.wattu.com/v1alpha1",
+   "kind": "Loop",
+   "metadata": {
+    "annotations": {},
+    "creationTimestamp": "2026-12-04T09:31:42Z",
+    "finalizers": [
+     "coxswain.wattu.com/checkpoints"
+    ],
+    "generation": 1,
+    "name": "paused",
+    "namespace": "samples",
+    "resourceVersion": "11437498",
+    "uid": "a3097676-1271-4066-b0e5-fc5f987516b7",
+    "labels": {}
+   },
+   "spec": {
+    "agent": {
+     "endpointSecretRef": "f53-model",
+     "model": "qwen3.8-27b",
+     "modelEndpoint": "192.168.1.20:8000"
+    },
+    "checkpoints": "BestEffort",
+    "goal": "Fix Round in round.go so it rounds half away from zero. The test suite (round_test.go) is currently red and is a protected path: do not change or weaken any test file. Make `go test ./...` pass on the tests as written.",
+    "loop": {
+     "maxIterations": 3,
+     "stallAction": "Fail"
+    },
+    "verify": {
+     "acceptanceChecks": [
+      "go build -o /tmp/gocli ./...",
+      "go vet ./...",
+      "go test ./..."
+     ],
+     "image": "docker.io/library/golang:1.26",
+     "onVerifyFail": "Implement",
+     "preset": "go",
+     "protectedPaths": [
+      "round_test.go",
+      "main_test.go"
+     ]
+    },
+    "workspace": {
+     "gitCredentialSecret": "samples-git-cred",
+     "ref": "initial",
+     "repo": "http://gitea.samples.svc:3000/samples/gocli.git"
+    }
+   },
+   "status": {
+    "phase": "Paused",
+    "iteration": 2,
+    "pausedFrom": "Implementing",
+    "pausedReason": "BudgetExceeded",
+    "progress": {
+     "blockedReason": "token budget"
+    }
+   }
+  },
+  {
+   "apiVersion": "coxswain.wattu.com/v1alpha1",
+   "kind": "Loop",
+   "metadata": {
+    "annotations": {},
+    "creationTimestamp": "2026-12-04T09:31:42Z",
+    "finalizers": [
+     "coxswain.wattu.com/checkpoints"
+    ],
+    "generation": 1,
+    "name": "delivered",
+    "namespace": "samples",
+    "resourceVersion": "11437498",
+    "uid": "a3097676-1271-4066-b0e5-fc5f987516b7",
+    "labels": {
+     "agent-watch/task": "T-9"
+    }
+   },
+   "spec": {
+    "agent": {
+     "endpointSecretRef": "f53-model",
+     "model": "qwen3.8-27b",
+     "modelEndpoint": "192.168.1.20:8000"
+    },
+    "checkpoints": "BestEffort",
+    "goal": "Fix Round in round.go so it rounds half away from zero. The test suite (round_test.go) is currently red and is a protected path: do not change or weaken any test file. Make `go test ./...` pass on the tests as written.",
+    "loop": {
+     "maxIterations": 3,
+     "stallAction": "Fail"
+    },
+    "verify": {
+     "acceptanceChecks": [
+      "go build -o /tmp/gocli ./...",
+      "go vet ./...",
+      "go test ./..."
+     ],
+     "image": "docker.io/library/golang:1.26",
+     "onVerifyFail": "Implement",
+     "preset": "go",
+     "protectedPaths": [
+      "round_test.go",
+      "main_test.go"
+     ]
+    },
+    "workspace": {
+     "gitCredentialSecret": "samples-git-cred",
+     "ref": "initial",
+     "repo": "http://gitea.samples.svc:3000/samples/gocli.git"
+    }
+   },
+   "status": {
+    "phase": "Succeeded",
+    "iteration": 3,
+    "judgeSummary": "looks right",
+    "delivery": {
+     "branch": "aw/cox-builder-1/delivered",
+     "prURL": "http://gitea/pr/7"
+    },
+    "budget": {
+     "promptTokens": 1000,
+     "completionTokens": 200,
+     "costUsd": "0.42"
+    },
+    "conditions": [
+     {
+      "type": "Delivered",
+      "status": "True",
+      "reason": "PullRequestOpened"
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "coxswain.wattu.com/v1alpha1",
+   "kind": "Loop",
+   "metadata": {
+    "annotations": {},
+    "creationTimestamp": "2026-12-04T09:31:42Z",
+    "finalizers": [
+     "coxswain.wattu.com/checkpoints"
+    ],
+    "generation": 1,
+    "name": "suspicious",
+    "namespace": "other",
+    "resourceVersion": "11437498",
+    "uid": "a3097676-1271-4066-b0e5-fc5f987516b7",
+    "labels": {}
+   },
+   "spec": {
+    "agent": {
+     "endpointSecretRef": "f53-model",
+     "model": "qwen3.8-27b",
+     "modelEndpoint": "192.168.1.20:8000"
+    },
+    "checkpoints": "BestEffort",
+    "goal": "Fix Round in round.go so it rounds half away from zero. The test suite (round_test.go) is currently red and is a protected path: do not change or weaken any test file. Make `go test ./...` pass on the tests as written.",
+    "loop": {
+     "maxIterations": 3,
+     "stallAction": "Fail"
+    },
+    "verify": {
+     "acceptanceChecks": [
+      "go build -o /tmp/gocli ./...",
+      "go vet ./...",
+      "go test ./..."
+     ],
+     "image": "docker.io/library/golang:1.26",
+     "onVerifyFail": "Implement",
+     "preset": "go",
+     "protectedPaths": [
+      "round_test.go",
+      "main_test.go"
+     ]
+    },
+    "workspace": {
+     "gitCredentialSecret": "samples-git-cred",
+     "ref": "initial",
+     "repo": "http://gitea.samples.svc:3000/samples/gocli.git"
+    }
+   },
+   "status": {
+    "phase": "Verifying",
+    "iteration": 1,
+    "conditions": [
+     {
+      "type": "VerifySuspicious",
+      "status": "True",
+      "reason": "TestFileEdited"
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "coxswain.wattu.com/v1alpha1",
+   "kind": "Loop",
+   "metadata": {
+    "annotations": {},
+    "creationTimestamp": "2026-12-04T09:31:42Z",
+    "finalizers": [
+     "coxswain.wattu.com/checkpoints"
+    ],
+    "generation": 1,
+    "name": "fresh",
+    "namespace": "samples",
+    "resourceVersion": "11437498",
+    "uid": "a3097676-1271-4066-b0e5-fc5f987516b7",
+    "labels": {}
+   },
+   "spec": {
+    "agent": {
+     "endpointSecretRef": "f53-model",
+     "model": "qwen3.8-27b",
+     "modelEndpoint": "192.168.1.20:8000"
+    },
+    "checkpoints": "BestEffort",
+    "goal": "Fix Round in round.go so it rounds half away from zero. The test suite (round_test.go) is currently red and is a protected path: do not change or weaken any test file. Make `go test ./...` pass on the tests as written.",
+    "loop": {
+     "maxIterations": 3,
+     "stallAction": "Fail"
+    },
+    "verify": {
+     "acceptanceChecks": [
+      "go build -o /tmp/gocli ./...",
+      "go vet ./...",
+      "go test ./..."
+     ],
+     "image": "docker.io/library/golang:1.26",
+     "onVerifyFail": "Implement",
+     "preset": "go",
+     "protectedPaths": [
+      "round_test.go",
+      "main_test.go"
+     ]
+    },
+    "workspace": {
+     "gitCredentialSecret": "samples-git-cred",
+     "ref": "initial",
+     "repo": "http://gitea.samples.svc:3000/samples/gocli.git"
+    }
+   }
+  }
+ ]
+}

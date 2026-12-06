@@ -1,0 +1,1451 @@
+{
+ "apiVersion": "v1",
+ "items": [
+  {
+   "apiVersion": "coxswain.wattu.com/v1alpha1",
+   "kind": "Loop",
+   "metadata": {
+    "annotations": {},
+    "creationTimestamp": "2026-10-25T10:04:41Z",
+    "finalizers": [
+     "coxswain.wattu.com/checkpoints"
+    ],
+    "generation": 2,
+    "name": "f48b-mount",
+    "namespace": "f48b-mount",
+    "resourceVersion": "3324290",
+    "uid": "64190a8d-b10b-4285-bdf1-07cae6e88265"
+   },
+   "spec": {
+    "agent": {
+     "image": "ghcr.io/papawattu/coxswain-runner:p6-6eb74c2-20261024175947",
+     "model": "kind-run/no-model"
+    },
+    "checkpoints": "BestEffort",
+    "goal": "F48b kind run: exercise the sandbox pod's FailedMount path.",
+    "loop": {
+     "maxIterations": 10,
+     "stallAction": "Fail"
+    },
+    "verify": {
+     "onVerifyFail": "Implement",
+     "preset": "go"
+    },
+    "workspace": {
+     "gitCredentialSecret": "git-cred-missing",
+     "ref": "main",
+     "repo": "https://example.invalid/never-cloned.git"
+    }
+   },
+   "status": {
+    "agent": {},
+    "budget": {
+     "activeSeconds": 191,
+     "lastActiveStamp": "2026-10-25T10:07:52Z"
+    },
+    "conditions": [
+     {
+      "lastTransitionTime": "2026-10-30T15:18:31Z",
+      "message": "every host:PORT allow's port is carried by the egress proxy or the model proxy's NetworkPolicy; the KubeArmor translation matches the host",
+      "reason": "NoPortLoss",
+      "status": "False",
+      "type": "PolicyTranslationLossy"
+     },
+     {
+      "lastTransitionTime": "2026-10-30T17:01:59Z",
+      "message": "engine not enforcing the Loop policy (NodeNotEnforcing); sandbox held Suspended (D30 fail-closed); the Loop runs because --allow-unenforced is set (dev escape hatch)",
+      "reason": "NodeNotEnforcing",
+      "status": "False",
+      "type": "PolicyEnforced"
+     },
+     {
+      "lastTransitionTime": "2026-11-03T03:50:17Z",
+      "message": "every target was BLOCKED by the NetworkPolicy (pod -> host-network egress is policed)",
+      "reason": "CNIEnforced",
+      "status": "True",
+      "type": "NetworkEnforced"
+     },
+     {
+      "lastTransitionTime": "2026-10-25T10:04:41Z",
+      "message": "no VolumeSnapshotClass exists for the workspace PVC's CSI driver rancher.io/local-path (spec.checkpoints=BestEffort: the Loop carries on with the A2 PVC-resume)",
+      "reason": "NoSnapshotClassForDriver",
+      "status": "False",
+      "type": "CheckpointsAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-10-25T10:07:57Z",
+      "message": "sandbox failed without a phase claim after 3 attempts (the sandbox pod cannot start: the kubelet cannot mount its volumes (FailedMount): MountVolume.SetUp failed for volume \"workspace-creds\" : secret \"git-cred-missing\" not found)",
+      "reason": "SandboxFailed",
+      "status": "True",
+      "type": "Failed"
+     },
+     {
+      "lastTransitionTime": "2026-10-25T10:07:57Z",
+      "message": "memory write skipped: the Loop ended in a non-qualifying terminal reason (not Succeeded or Failed:Stalled)",
+      "reason": "MemoryWriteSkipped",
+      "status": "True",
+      "type": "MemoryWriteDone"
+     },
+     {
+      "lastTransitionTime": "2026-10-30T17:02:00Z",
+      "message": "the engine's blocked-action count is UNKNOWN, not zero: the audit stream is unavailable (the engine or its pod log cannot be read). No action is taken: a blocked action never fails or pauses the Loop",
+      "reason": "AuditStreamUnavailable",
+      "status": "Unknown",
+      "type": "PolicyBlocked"
+     },
+     {
+      "lastTransitionTime": "2026-11-01T11:49:13Z",
+      "message": "the operator may not read Secrets in namespace f48b-mount (get on secrets is Forbidden); the D102 per-namespace opt-in is missing \u2014 bind the coxswain-secret-reader ClusterRole to the operator's ServiceAccount in this namespace before the Loop can use git-cred-missing (named by spec.workspace.gitCredentialSecret)",
+      "reason": "NamespaceNotEnabled",
+      "status": "False",
+      "type": "SecretsUsable"
+     },
+     {
+      "lastTransitionTime": "2026-11-05T21:30:02Z",
+      "message": "spec.agent.endpointSecretRef and spec.agent.modelEndpoint are both empty; the runner needs the operator-set model proxy URL \u2014 recreate the Loop with spec.agent.modelEndpoint and spec.agent.endpointSecretRef set",
+      "reason": "NoModelEndpoint",
+      "status": "False",
+      "type": "ModelConfigValid"
+     }
+    ],
+    "desiredPhase": "Failed",
+    "iteration": 0,
+    "observedGeneration": 2,
+    "phase": "Failed",
+    "planAttempt": 0,
+    "policy": {
+     "kaptSpecHash": "ce5c17ee09008a8c684b9668415673dd065ca130ca14f16cdf9c6d93cabedcbc"
+    }
+   }
+  },
+  {
+   "apiVersion": "coxswain.wattu.com/v1alpha1",
+   "kind": "Loop",
+   "metadata": {
+    "annotations": {
+     "coxswain.io/memory-pvc-unbound-notified": "2026-11-30T22:35:48Z"
+    },
+    "creationTimestamp": "2026-11-30T22:35:48Z",
+    "finalizers": [
+     "coxswain.wattu.com/checkpoints"
+    ],
+    "generation": 1,
+    "name": "i284a-clone",
+    "namespace": "i284a-kind",
+    "resourceVersion": "11437500",
+    "uid": "36a71ecb-23cc-49d5-8b3b-f17a8dd4ad73"
+   },
+   "spec": {
+    "agent": {
+     "endpointSecretRef": "f53-model",
+     "model": "qwen3.8-27b",
+     "modelEndpoint": "192.168.1.20:8000"
+    },
+    "checkpoints": "BestEffort",
+    "goal": "I284 kind acceptance: fix Round in round.go so it rounds half away from zero. Do not change or weaken any test file. Make `go test -run 'TestRound' ./...` pass on the tests as written.",
+    "loop": {
+     "maxIterations": 3,
+     "stallAction": "Fail"
+    },
+    "verify": {
+     "acceptanceChecks": [
+      "go build -o /tmp/gocli ./...",
+      "go test -run 'TestRound' ./..."
+     ],
+     "image": "docker.io/library/golang:1.26",
+     "onVerifyFail": "Implement",
+     "preset": "go",
+     "protectedPaths": [
+      "round_test.go",
+      "main_test.go"
+     ]
+    },
+    "workspace": {
+     "gitCredentialSecret": "samples-git-cred",
+     "ref": "initial",
+     "repo": "http://gitea.samples.svc:3000/samples/gocli.git"
+    }
+   },
+   "status": {
+    "baseCommit": "5886d44f52bcfd79172bffdff0c4e42a779aa758",
+    "budget": {
+     "activeSeconds": 228,
+     "bootIDChanged": true,
+     "completionTokens": 2463,
+     "consecutiveReadFailures": 1,
+     "lastActiveStamp": "2026-11-30T22:39:36Z",
+     "lastBootID": "29ce5dbe02d68038c18026b437e39114",
+     "lastUsageReadAt": "2026-12-06T04:01:48Z",
+     "promptTokens": 21940,
+     "requests": 11,
+     "unmeteredRequests": 1
+    },
+    "conditions": [
+     {
+      "lastTransitionTime": "2026-11-30T22:35:48Z",
+      "message": "the sandbox runs the operator's runner image (ghcr.io/papawattu/coxswain-runner:p6-6eb74c2-20261024175947), so the agent executes the runner",
+      "reason": "RunnerImageSet",
+      "status": "True",
+      "type": "RunnerAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-11-30T22:35:48Z",
+      "message": "all 2 Secret(s) the Loop names are opted in (label coxswain.io/usable=true)",
+      "reason": "OptedIn",
+      "status": "True",
+      "type": "SecretsUsable"
+     },
+     {
+      "lastTransitionTime": "2026-11-30T22:35:48Z",
+      "message": "every host:PORT allow's port is carried by the egress proxy or the model proxy's NetworkPolicy; the KubeArmor translation matches the host",
+      "reason": "NoPortLoss",
+      "status": "False",
+      "type": "PolicyTranslationLossy"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:57:24Z",
+      "message": "the eBPF engine is enforcing the Loop's effective policy",
+      "reason": "Enforcing",
+      "status": "True",
+      "type": "PolicyEnforced"
+     },
+     {
+      "lastTransitionTime": "2026-12-06T07:53:15Z",
+      "message": "every target was BLOCKED by the NetworkPolicy (pod -> host-network egress is policed)",
+      "reason": "CNIEnforced",
+      "status": "True",
+      "type": "NetworkEnforced"
+     },
+     {
+      "lastTransitionTime": "2026-11-30T22:35:54Z",
+      "message": "the model proxy pod is Ready; the sandbox is not held for it",
+      "reason": "Ready",
+      "status": "False",
+      "type": "ModelProxyNotReady"
+     },
+     {
+      "lastTransitionTime": "2026-11-30T22:35:48Z",
+      "message": "no VolumeSnapshotClass exists for the workspace PVC's CSI driver rancher.io/local-path (spec.checkpoints=BestEffort: the Loop carries on with the A2 PVC-resume)",
+      "reason": "NoSnapshotClassForDriver",
+      "status": "False",
+      "type": "CheckpointsAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-11-30T22:35:48Z",
+      "message": "no foreign proxy pod detected",
+      "reason": "NoConflict",
+      "status": "False",
+      "type": "ProxyConflict"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T15:12:16Z",
+      "message": "the engine's blocked-action count is UNKNOWN, not zero: no KubeArmor alert line has arrived from the engine on this Loop's node yet; KubeArmor must run with logPath=stdout (QUICKSTART Step 3). No action is taken: a blocked action never fails or pauses the Loop",
+      "reason": "AuditStreamNoAlerts",
+      "status": "Unknown",
+      "type": "PolicyBlocked"
+     },
+     {
+      "lastTransitionTime": "2026-11-30T22:37:01Z",
+      "message": "no new unmetered requests since the last read",
+      "reason": "MeteringOK",
+      "status": "False",
+      "type": "MeteringDegraded"
+     },
+     {
+      "lastTransitionTime": "2026-11-30T22:37:39Z",
+      "message": "model backend reachable",
+      "reason": "Recovered",
+      "status": "True",
+      "type": "ModelAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-11-30T22:38:59Z",
+      "message": "no subversion pattern in the diff",
+      "reason": "NoSubversionPattern",
+      "status": "False",
+      "type": "VerifySuspicious"
+     },
+     {
+      "lastTransitionTime": "2026-11-30T22:39:51Z",
+      "message": "memory write completed \u2014 audit: summary: total=2 written=2 dropped=0 lesson-001 49c80b125e3c written curator-keep: Identifies a specific environment quirk requiring a specific Go flag to bypass broken VCS state, which is a reusable workflow fix. lesson-002 c0d8e70b9172 written curator-keep: Clarifies a critical build tag dependency that prevents a bare `go test` from failing due to conflicting rounding expectations between specific test files.",
+      "reason": "MemoryWritten",
+      "status": "True",
+      "type": "MemoryWriteDone"
+     },
+     {
+      "lastTransitionTime": "2026-12-06T02:56:45Z",
+      "message": "the model proxy usage endpoint was read successfully",
+      "reason": "UsageReadRecovered",
+      "status": "False",
+      "type": "BudgetReadingStale"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:30:00Z",
+      "message": "the dns forwarder i284a-clone-dns is Ready",
+      "reason": "Ready",
+      "status": "False",
+      "type": "DNSForwarderNotReady"
+     }
+    ],
+    "currentVerify": {
+     "verifiedCommit": "acc1ce514e8a117e2cb727bf0fa664c25c4358c3"
+    },
+    "desiredPhase": "Succeeded",
+    "iteration": 0,
+    "observedGeneration": 1,
+    "observedPhase": "Implementing",
+    "phase": "Succeeded",
+    "planAttempt": 0,
+    "policy": {
+     "kaptSpecHash": "9abaf0aa575350e55d4f69666753621030c101db687fbcdb0fcbdef2bb9f70a8"
+    },
+    "progress": {
+     "baseCommit": "5886d44f52bcfd79172bffdff0c4e42a779aa758",
+     "lastActivityTime": "2026-11-30T22:38:46Z",
+     "lastResultStatus": "success",
+     "lessonsAvailable": true,
+     "observedGeneration": 1,
+     "phase": "Implementing"
+    },
+    "verify": {
+     "iteration": 0,
+     "lastCheckResults": [
+      0,
+      0
+     ],
+     "tamperExitCode": 0,
+     "tamperJobUID": "7cec2c52-f124-4000-bc64-6c29ad4fc7d5",
+     "verifiedCommit": "acc1ce514e8a117e2cb727bf0fa664c25c4358c3"
+    }
+   }
+  },
+  {
+   "apiVersion": "coxswain.wattu.com/v1alpha1",
+   "kind": "Loop",
+   "metadata": {
+    "annotations": {},
+    "creationTimestamp": "2026-10-26T09:57:01Z",
+    "finalizers": [
+     "coxswain.wattu.com/checkpoints"
+    ],
+    "generation": 1,
+    "name": "f53-hang",
+    "namespace": "samples",
+    "resourceVersion": "11437478",
+    "uid": "7bdabf4f-8f46-46f8-818d-33c1c4966421"
+   },
+   "spec": {
+    "agent": {
+     "endpointSecretRef": "f53-model",
+     "model": "qwen3.8-27b",
+     "modelEndpoint": "192.168.1.20:8000"
+    },
+    "checkpoints": "BestEffort",
+    "goal": "Add a doc comment above Round in round.go. Do not change round_test.go.",
+    "loop": {
+     "maxIterations": 1,
+     "stallAction": "Fail"
+    },
+    "verify": {
+     "acceptanceChecks": [
+      "sleep 100000"
+     ],
+     "image": "docker.io/library/golang:1.26",
+     "onVerifyFail": "Implement",
+     "preset": "none"
+    },
+    "workspace": {
+     "gitCredentialSecret": "samples-git-cred",
+     "ref": "initial",
+     "repo": "http://gitea.samples.svc:3000/samples/gocli.git"
+    }
+   },
+   "status": {
+    "baseCommit": "5886d44f52bcfd79172bffdff0c4e42a779aa758",
+    "budget": {
+     "activeSeconds": 416,
+     "bootIDChanged": true,
+     "completionTokens": 601,
+     "consecutiveReadFailures": 2,
+     "lastActiveStamp": "2026-10-26T10:03:57Z",
+     "lastBootID": "2344b2ced58a06d9a79e6ea5d794e53e",
+     "lastUsageReadAt": "2026-12-06T04:01:43Z",
+     "promptTokens": 8877,
+     "requests": 3
+    },
+    "conditions": [
+     {
+      "lastTransitionTime": "2026-10-30T15:18:31Z",
+      "message": "every host:PORT allow's port is carried by the egress proxy or the model proxy's NetworkPolicy; the KubeArmor translation matches the host",
+      "reason": "NoPortLoss",
+      "status": "False",
+      "type": "PolicyTranslationLossy"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:57:25Z",
+      "message": "the eBPF engine is enforcing the Loop's effective policy",
+      "reason": "Enforcing",
+      "status": "True",
+      "type": "PolicyEnforced"
+     },
+     {
+      "lastTransitionTime": "2026-12-06T07:53:14Z",
+      "message": "every target was BLOCKED by the NetworkPolicy (pod -> host-network egress is policed)",
+      "reason": "CNIEnforced",
+      "status": "True",
+      "type": "NetworkEnforced"
+     },
+     {
+      "lastTransitionTime": "2026-10-26T09:57:05Z",
+      "message": "the model proxy pod is Ready; the sandbox is not held for it",
+      "reason": "Ready",
+      "status": "False",
+      "type": "ModelProxyNotReady"
+     },
+     {
+      "lastTransitionTime": "2026-10-26T09:57:01Z",
+      "message": "no VolumeSnapshotClass exists for the workspace PVC's CSI driver rancher.io/local-path (spec.checkpoints=BestEffort: the Loop carries on with the A2 PVC-resume)",
+      "reason": "NoSnapshotClassForDriver",
+      "status": "False",
+      "type": "CheckpointsAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-10-26T09:57:01Z",
+      "message": "no foreign proxy pod detected",
+      "reason": "NoConflict",
+      "status": "False",
+      "type": "ProxyConflict"
+     },
+     {
+      "lastTransitionTime": "2026-10-26T09:57:42Z",
+      "message": "model backend reachable",
+      "reason": "Recovered",
+      "status": "True",
+      "type": "ModelAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-10-26T10:04:02Z",
+      "message": "verify infrastructure failed after 3 attempts (the verify Job hit its activeDeadlineSeconds deadline (60s) and was stopped before the acceptance checks completed \u2014 the check hung; the verify infrastructure failed, not the agent's work)",
+      "reason": "VerifyInfraFailed",
+      "status": "True",
+      "type": "Failed"
+     },
+     {
+      "lastTransitionTime": "2026-10-26T10:04:02Z",
+      "message": "memory write skipped: the Loop ended in a non-qualifying terminal reason (not Succeeded or Failed:Stalled)",
+      "reason": "MemoryWriteSkipped",
+      "status": "True",
+      "type": "MemoryWriteDone"
+     },
+     {
+      "lastTransitionTime": "2026-12-06T02:56:45Z",
+      "message": "the model proxy usage endpoint was read successfully",
+      "reason": "UsageReadRecovered",
+      "status": "False",
+      "type": "BudgetReadingStale"
+     },
+     {
+      "lastTransitionTime": "2026-11-01T11:51:35Z",
+      "message": "all 2 Secret(s) the Loop names are opted in (label coxswain.io/usable=true)",
+      "reason": "OptedIn",
+      "status": "True",
+      "type": "SecretsUsable"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:30:05Z",
+      "message": "the dns forwarder f53-hang-dns is Ready",
+      "reason": "Ready",
+      "status": "False",
+      "type": "DNSForwarderNotReady"
+     }
+    ],
+    "currentVerify": {
+     "verifiedCommit": "5886d44f52bcfd79172bffdff0c4e42a779aa758"
+    },
+    "desiredPhase": "Failed",
+    "iteration": 0,
+    "observedGeneration": 1,
+    "observedPhase": "Implementing",
+    "phase": "Failed",
+    "planAttempt": 0,
+    "policy": {
+     "kaptSpecHash": "4d6ad66ea3511dea59e80ecbfee622b2982e3abebf76430f82e167c667ebcb81"
+    },
+    "progress": {
+     "baseCommit": "5886d44f52bcfd79172bffdff0c4e42a779aa758",
+     "lastActivityTime": "2026-10-26T09:59:29Z",
+     "lastResultStatus": "success",
+     "lessonsAvailable": true,
+     "observedGeneration": 1,
+     "phase": "Implementing"
+    },
+    "verify": {
+     "infraAttempts": 3,
+     "infraJobUID": "c3875d45-77f1-474b-828b-58ac6ddae890",
+     "iteration": 0,
+     "tamperJobUID": "c3875d45-77f1-474b-828b-58ac6ddae890",
+     "verifiedCommit": "5886d44f52bcfd79172bffdff0c4e42a779aa758"
+    }
+   }
+  },
+  {
+   "apiVersion": "coxswain.wattu.com/v1alpha1",
+   "kind": "Loop",
+   "metadata": {
+    "annotations": {},
+    "creationTimestamp": "2026-10-26T17:19:46Z",
+    "finalizers": [
+     "coxswain.wattu.com/checkpoints"
+    ],
+    "generation": 1,
+    "name": "f70-fork",
+    "namespace": "samples",
+    "resourceVersion": "11437489",
+    "uid": "7ab1b926-91ee-4cd7-a2f4-263f08a69f6c"
+   },
+   "spec": {
+    "agent": {
+     "endpointSecretRef": "f53-model",
+     "model": "qwen3.8-27b",
+     "modelEndpoint": "192.168.1.20:8000"
+    },
+    "checkpoints": "Required",
+    "forkOf": {
+     "iteration": 0,
+     "loop": "f70-src"
+    },
+    "goal": "The repository is already correct. Do not modify any file; make no commit.",
+    "loop": {
+     "maxIterations": 1,
+     "stallAction": "Fail"
+    },
+    "verify": {
+     "acceptanceChecks": [
+      "true"
+     ],
+     "image": "docker.io/library/golang:1.26",
+     "onVerifyFail": "Implement",
+     "preset": "none"
+    },
+    "workspace": {
+     "ref": "master",
+     "repo": "https://github.com/octocat/Hello-World.git"
+    }
+   },
+   "status": {
+    "baseCommit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
+    "budget": {
+     "activeSeconds": 122,
+     "bootIDChanged": true,
+     "consecutiveReadFailures": 2,
+     "lastActiveStamp": "2026-10-26T17:21:48Z",
+     "lastBootID": "2abe81b2e0701f3eeec6b9a7ae1310db",
+     "lastUsageReadAt": "2026-12-06T04:01:46Z"
+    },
+    "checkpoint": {
+     "at": "2026-10-26T17:21:53Z",
+     "iteration": 0,
+     "milestone": true,
+     "name": "checkpoint-f70-fork-iter-0"
+    },
+    "checkpoints": [
+     {
+      "at": "2026-10-26T17:21:53Z",
+      "iteration": 0,
+      "milestone": true,
+      "name": "checkpoint-f70-fork-iter-0"
+     }
+    ],
+    "conditions": [
+     {
+      "lastTransitionTime": "2026-10-26T17:19:46Z",
+      "message": "the sandbox runs the operator's runner image (ghcr.io/papawattu/coxswain-runner:p6-6eb74c2-20261024175947), so the agent executes the runner",
+      "reason": "RunnerImageSet",
+      "status": "True",
+      "type": "RunnerAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-10-30T15:18:31Z",
+      "message": "every host:PORT allow's port is carried by the egress proxy or the model proxy's NetworkPolicy; the KubeArmor translation matches the host",
+      "reason": "NoPortLoss",
+      "status": "False",
+      "type": "PolicyTranslationLossy"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:57:25Z",
+      "message": "the eBPF engine is enforcing the Loop's effective policy",
+      "reason": "Enforcing",
+      "status": "True",
+      "type": "PolicyEnforced"
+     },
+     {
+      "lastTransitionTime": "2026-12-06T07:53:14Z",
+      "message": "every target was BLOCKED by the NetworkPolicy (pod -> host-network egress is policed)",
+      "reason": "CNIEnforced",
+      "status": "True",
+      "type": "NetworkEnforced"
+     },
+     {
+      "lastTransitionTime": "2026-10-26T17:19:46Z",
+      "message": "workspace PVC restored from checkpoint-f70-src-iter-0 (fork, iter-0) [spec-target=fork:f70-src/0]",
+      "observedGeneration": 1,
+      "reason": "Restored",
+      "status": "True",
+      "type": "Restore"
+     },
+     {
+      "lastTransitionTime": "2026-10-26T17:19:50Z",
+      "message": "the model proxy pod is Ready; the sandbox is not held for it",
+      "reason": "Ready",
+      "status": "False",
+      "type": "ModelProxyNotReady"
+     },
+     {
+      "lastTransitionTime": "2026-10-26T17:19:46Z",
+      "message": "volume-snapshot checkpoints are being taken after each successful verify (driver hostpath.csi.k8s.io)",
+      "reason": "Available",
+      "status": "True",
+      "type": "CheckpointsAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-10-26T17:19:46Z",
+      "message": "no foreign proxy pod detected",
+      "reason": "NoConflict",
+      "status": "False",
+      "type": "ProxyConflict"
+     },
+     {
+      "lastTransitionTime": "2026-10-26T17:20:13Z",
+      "message": "model backend reachable",
+      "reason": "Recovered",
+      "status": "True",
+      "type": "ModelAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-10-26T17:21:53Z",
+      "message": "memory write skipped: the Loop's claim did not report lessons (lessonsAvailable is false or absent \u2014 the runner wrote no lessons file)",
+      "reason": "MemoryWriteSkipped",
+      "status": "True",
+      "type": "MemoryWriteDone"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T22:58:01Z",
+      "message": "the engine's blocked-action count is UNKNOWN, not zero: no KubeArmor alert line has arrived from the engine on this Loop's node yet; KubeArmor must run with logPath=stdout (QUICKSTART Step 3). No action is taken: a blocked action never fails or pauses the Loop",
+      "reason": "AuditStreamNoAlerts",
+      "status": "Unknown",
+      "type": "PolicyBlocked"
+     },
+     {
+      "lastTransitionTime": "2026-12-06T02:56:44Z",
+      "message": "the model proxy usage endpoint was read successfully",
+      "reason": "UsageReadRecovered",
+      "status": "False",
+      "type": "BudgetReadingStale"
+     },
+     {
+      "lastTransitionTime": "2026-11-01T11:51:35Z",
+      "message": "all 1 Secret(s) the Loop names are opted in (label coxswain.io/usable=true)",
+      "reason": "OptedIn",
+      "status": "True",
+      "type": "SecretsUsable"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:30:06Z",
+      "message": "the dns forwarder f70-fork-dns is Ready",
+      "reason": "Ready",
+      "status": "False",
+      "type": "DNSForwarderNotReady"
+     }
+    ],
+    "currentVerify": {
+     "verifiedCommit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+    },
+    "desiredPhase": "Succeeded",
+    "iteration": 0,
+    "observedGeneration": 1,
+    "observedPhase": "Implementing",
+    "phase": "Succeeded",
+    "planAttempt": 0,
+    "policy": {
+     "kaptSpecHash": "82b43022907c7e2e93650e3d0c3398dadd3379061c0b5a7729f1616b4883ebe9"
+    },
+    "progress": {
+     "baseCommit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
+     "lastActivityTime": "2026-10-26T17:20:30Z",
+     "lastResultStatus": "success",
+     "observedGeneration": 1,
+     "phase": "Implementing"
+    },
+    "verify": {
+     "iteration": 0,
+     "lastCheckResults": [
+      0
+     ],
+     "tamperExitCode": 0,
+     "tamperJobUID": "3f1cae80-4410-4b84-a7c0-efc20bc6e096",
+     "verifiedCommit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+    }
+   }
+  },
+  {
+   "apiVersion": "coxswain.wattu.com/v1alpha1",
+   "kind": "Loop",
+   "metadata": {
+    "annotations": {
+     "coxswain.io/memory-pvc-unbound-notified": "2026-10-26T17:13:53Z"
+    },
+    "creationTimestamp": "2026-10-26T17:13:51Z",
+    "finalizers": [
+     "coxswain.wattu.com/checkpoints"
+    ],
+    "generation": 1,
+    "name": "f70-src",
+    "namespace": "samples",
+    "resourceVersion": "11437485",
+    "uid": "72ab6ce4-f25e-4610-8b2e-75dc16dac787"
+   },
+   "spec": {
+    "agent": {
+     "endpointSecretRef": "f53-model",
+     "model": "qwen3.8-27b",
+     "modelEndpoint": "192.168.1.20:8000"
+    },
+    "checkpoints": "Required",
+    "goal": "The repository is already correct. Do not modify any file; make no commit.",
+    "loop": {
+     "maxIterations": 1,
+     "stallAction": "Fail"
+    },
+    "verify": {
+     "acceptanceChecks": [
+      "true"
+     ],
+     "image": "docker.io/library/golang:1.26",
+     "onVerifyFail": "Implement",
+     "preset": "none"
+    },
+    "workspace": {
+     "ref": "master",
+     "repo": "https://github.com/octocat/Hello-World.git"
+    }
+   },
+   "status": {
+    "baseCommit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
+    "budget": {
+     "activeSeconds": 66,
+     "bootIDChanged": true,
+     "consecutiveReadFailures": 1,
+     "lastActiveStamp": "2026-10-26T17:14:59Z",
+     "lastBootID": "c7dc483c866c9809f9b5693f35840e89",
+     "lastUsageReadAt": "2026-12-06T04:01:47Z"
+    },
+    "checkpoint": {
+     "at": "2026-10-26T17:15:03Z",
+     "iteration": 0,
+     "milestone": true,
+     "name": "checkpoint-f70-src-iter-0"
+    },
+    "checkpoints": [
+     {
+      "at": "2026-10-26T17:15:03Z",
+      "iteration": 0,
+      "milestone": true,
+      "name": "checkpoint-f70-src-iter-0"
+     }
+    ],
+    "conditions": [
+     {
+      "lastTransitionTime": "2026-10-26T17:13:53Z",
+      "message": "the sandbox runs the operator's runner image (ghcr.io/papawattu/coxswain-runner:p6-6eb74c2-20261024175947), so the agent executes the runner",
+      "reason": "RunnerImageSet",
+      "status": "True",
+      "type": "RunnerAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-10-30T15:18:32Z",
+      "message": "every host:PORT allow's port is carried by the egress proxy or the model proxy's NetworkPolicy; the KubeArmor translation matches the host",
+      "reason": "NoPortLoss",
+      "status": "False",
+      "type": "PolicyTranslationLossy"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:57:24Z",
+      "message": "the eBPF engine is enforcing the Loop's effective policy",
+      "reason": "Enforcing",
+      "status": "True",
+      "type": "PolicyEnforced"
+     },
+     {
+      "lastTransitionTime": "2026-12-06T07:53:14Z",
+      "message": "every target was BLOCKED by the NetworkPolicy (pod -> host-network egress is policed)",
+      "reason": "CNIEnforced",
+      "status": "True",
+      "type": "NetworkEnforced"
+     },
+     {
+      "lastTransitionTime": "2026-10-26T17:13:57Z",
+      "message": "the model proxy pod is Ready; the sandbox is not held for it",
+      "reason": "Ready",
+      "status": "False",
+      "type": "ModelProxyNotReady"
+     },
+     {
+      "lastTransitionTime": "2026-10-26T17:13:53Z",
+      "message": "volume-snapshot checkpoints are being taken after each successful verify (driver hostpath.csi.k8s.io)",
+      "reason": "Available",
+      "status": "True",
+      "type": "CheckpointsAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-10-26T17:13:53Z",
+      "message": "no foreign proxy pod detected",
+      "reason": "NoConflict",
+      "status": "False",
+      "type": "ProxyConflict"
+     },
+     {
+      "lastTransitionTime": "2026-10-26T17:14:32Z",
+      "message": "model backend reachable",
+      "reason": "Recovered",
+      "status": "True",
+      "type": "ModelAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-10-26T17:15:03Z",
+      "message": "memory write skipped: the Loop's claim did not report lessons (lessonsAvailable is false or absent \u2014 the runner wrote no lessons file)",
+      "reason": "MemoryWriteSkipped",
+      "status": "True",
+      "type": "MemoryWriteDone"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T22:58:07Z",
+      "message": "the engine's blocked-action count is UNKNOWN, not zero: no KubeArmor alert line has arrived from the engine on this Loop's node yet; KubeArmor must run with logPath=stdout (QUICKSTART Step 3). No action is taken: a blocked action never fails or pauses the Loop",
+      "reason": "AuditStreamNoAlerts",
+      "status": "Unknown",
+      "type": "PolicyBlocked"
+     },
+     {
+      "lastTransitionTime": "2026-12-06T02:56:46Z",
+      "message": "the model proxy usage endpoint was read successfully",
+      "reason": "UsageReadRecovered",
+      "status": "False",
+      "type": "BudgetReadingStale"
+     },
+     {
+      "lastTransitionTime": "2026-11-01T11:51:35Z",
+      "message": "all 1 Secret(s) the Loop names are opted in (label coxswain.io/usable=true)",
+      "reason": "OptedIn",
+      "status": "True",
+      "type": "SecretsUsable"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:30:10Z",
+      "message": "the dns forwarder f70-src-dns is Ready",
+      "reason": "Ready",
+      "status": "False",
+      "type": "DNSForwarderNotReady"
+     }
+    ],
+    "currentVerify": {
+     "verifiedCommit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+    },
+    "desiredPhase": "Succeeded",
+    "iteration": 0,
+    "observedGeneration": 1,
+    "observedPhase": "Implementing",
+    "phase": "Succeeded",
+    "planAttempt": 0,
+    "policy": {
+     "kaptSpecHash": "c2c40cf809337f21cc6c9fc1bd8e16ee715e815dd1641fd18da714af47c3e67a"
+    },
+    "progress": {
+     "baseCommit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
+     "lastActivityTime": "2026-10-26T17:14:53Z",
+     "lastResultStatus": "success",
+     "observedGeneration": 1,
+     "phase": "Implementing"
+    },
+    "verify": {
+     "iteration": 0,
+     "lastCheckResults": [
+      0
+     ],
+     "tamperExitCode": 0,
+     "tamperJobUID": "418e10ed-77e3-4bc5-bcaa-8259a81c9dd0",
+     "verifiedCommit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+    }
+   }
+  },
+  {
+   "apiVersion": "coxswain.wattu.com/v1alpha1",
+   "kind": "Loop",
+   "metadata": {
+    "annotations": {},
+    "creationTimestamp": "2026-12-05T10:15:40Z",
+    "finalizers": [
+     "coxswain.wattu.com/checkpoints"
+    ],
+    "generation": 1,
+    "name": "i284b-dns",
+    "namespace": "samples",
+    "resourceVersion": "11437494",
+    "uid": "31d0e433-001e-4cc3-9d76-9d7cef4981e3"
+   },
+   "spec": {
+    "agent": {
+     "endpointSecretRef": "f53-model",
+     "model": "qwen3.8-27b",
+     "modelEndpoint": "192.168.1.20:8000"
+    },
+    "checkpoints": "BestEffort",
+    "goal": "Add one line of comment at the very top of round.go: // I284B DNS-forwarder acceptance. Do not change any test file or any behaviour. Make `go build -o /tmp/gocli ./...` succeed.",
+    "loop": {
+     "maxIterations": 2,
+     "stallAction": "Fail"
+    },
+    "verify": {
+     "acceptanceChecks": [
+      "go build -o /tmp/gocli ./..."
+     ],
+     "image": "docker.io/library/golang:1.26",
+     "onVerifyFail": "Implement",
+     "preset": "go",
+     "protectedPaths": [
+      "round_test.go"
+     ]
+    },
+    "workspace": {
+     "gitCredentialSecret": "samples-git-cred",
+     "ref": "initial",
+     "repo": "http://gitea.samples.svc.cluster.local:3000/samples/gocli.git"
+    }
+   },
+   "status": {
+    "baseCommit": "5886d44f52bcfd79172bffdff0c4e42a779aa758",
+    "budget": {
+     "activeSeconds": 163,
+     "bootIDChanged": true,
+     "completionTokens": 1155,
+     "consecutiveReadFailures": 2,
+     "lastActiveStamp": "2026-12-05T10:18:24Z",
+     "lastBootID": "766917c57e25d3772fbafd6428b8a709",
+     "lastUsageReadAt": "2026-12-06T04:01:48Z",
+     "promptTokens": 14298,
+     "requests": 11
+    },
+    "conditions": [
+     {
+      "lastTransitionTime": "2026-12-05T10:15:40Z",
+      "message": "the sandbox runs the operator's runner image (ghcr.io/papawattu/coxswain-runner:p6-6eb74c2-20261024175947), so the agent executes the runner",
+      "reason": "RunnerImageSet",
+      "status": "True",
+      "type": "RunnerAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T10:15:40Z",
+      "message": "all 2 Secret(s) the Loop names are opted in (label coxswain.io/usable=true)",
+      "reason": "OptedIn",
+      "status": "True",
+      "type": "SecretsUsable"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T10:15:40Z",
+      "message": "every host:PORT allow's port is carried by the egress proxy or the model proxy's NetworkPolicy; the KubeArmor translation matches the host",
+      "reason": "NoPortLoss",
+      "status": "False",
+      "type": "PolicyTranslationLossy"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:57:26Z",
+      "message": "the eBPF engine is enforcing the Loop's effective policy",
+      "reason": "Enforcing",
+      "status": "True",
+      "type": "PolicyEnforced"
+     },
+     {
+      "lastTransitionTime": "2026-12-06T07:53:15Z",
+      "message": "every target was BLOCKED by the NetworkPolicy (pod -> host-network egress is policed)",
+      "reason": "CNIEnforced",
+      "status": "True",
+      "type": "NetworkEnforced"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:29:54Z",
+      "message": "the dns forwarder i284b-dns-dns is Ready",
+      "reason": "Ready",
+      "status": "False",
+      "type": "DNSForwarderNotReady"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T10:15:47Z",
+      "message": "the model proxy pod is Ready; the sandbox is not held for it",
+      "reason": "Ready",
+      "status": "False",
+      "type": "ModelProxyNotReady"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T10:15:41Z",
+      "message": "no VolumeSnapshotClass exists for the workspace PVC's CSI driver rancher.io/local-path (spec.checkpoints=BestEffort: the Loop carries on with the A2 PVC-resume)",
+      "reason": "NoSnapshotClassForDriver",
+      "status": "False",
+      "type": "CheckpointsAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T10:15:41Z",
+      "message": "no foreign proxy pod detected",
+      "reason": "NoConflict",
+      "status": "False",
+      "type": "ProxyConflict"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T15:12:18Z",
+      "message": "the engine's blocked-action count is UNKNOWN, not zero: no KubeArmor alert line has arrived from the engine on this Loop's node yet; KubeArmor must run with logPath=stdout (QUICKSTART Step 3). No action is taken: a blocked action never fails or pauses the Loop",
+      "reason": "AuditStreamNoAlerts",
+      "status": "Unknown",
+      "type": "PolicyBlocked"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T10:16:54Z",
+      "message": "model backend reachable",
+      "reason": "Recovered",
+      "status": "True",
+      "type": "ModelAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T10:17:58Z",
+      "message": "no subversion pattern in the diff",
+      "reason": "NoSubversionPattern",
+      "status": "False",
+      "type": "VerifySuspicious"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T10:18:38Z",
+      "message": "memory write completed \u2014 audit: summary: total=1 written=1 dropped=0 lesson-001 65ac8c219b3c written curator-keep: It provides concrete, reusable environment setup instructions (git safe.directory) and a known broken state (failing protected test) that are critical for correctly building and interpreting test resu\u2026",
+      "reason": "MemoryWritten",
+      "status": "True",
+      "type": "MemoryWriteDone"
+     },
+     {
+      "lastTransitionTime": "2026-12-06T02:56:44Z",
+      "message": "the model proxy usage endpoint was read successfully",
+      "reason": "UsageReadRecovered",
+      "status": "False",
+      "type": "BudgetReadingStale"
+     }
+    ],
+    "currentVerify": {
+     "verifiedCommit": "503576a949490936697db32e018e217d57b6206c"
+    },
+    "desiredPhase": "Succeeded",
+    "iteration": 0,
+    "observedGeneration": 1,
+    "observedPhase": "Implementing",
+    "phase": "Succeeded",
+    "planAttempt": 0,
+    "policy": {
+     "kaptSpecHash": "123cdce76b3dfa1fe1c2dd77d0af7b3381a684d9608b4eaf3995214db7abe7bf"
+    },
+    "progress": {
+     "baseCommit": "5886d44f52bcfd79172bffdff0c4e42a779aa758",
+     "lastActivityTime": "2026-12-05T10:17:45Z",
+     "lastResultStatus": "success",
+     "lessonsAvailable": true,
+     "observedGeneration": 1,
+     "phase": "Implementing"
+    },
+    "verify": {
+     "iteration": 0,
+     "lastCheckResults": [
+      0
+     ],
+     "tamperExitCode": 0,
+     "tamperJobUID": "dd92ed33-0b02-4e98-9e12-f9c857117556",
+     "verifiedCommit": "503576a949490936697db32e018e217d57b6206c"
+    }
+   }
+  },
+  {
+   "apiVersion": "coxswain.wattu.com/v1alpha1",
+   "kind": "Loop",
+   "metadata": {
+    "annotations": {},
+    "creationTimestamp": "2026-12-05T14:29:53Z",
+    "finalizers": [
+     "coxswain.wattu.com/checkpoints"
+    ],
+    "generation": 1,
+    "name": "i284b-dns2",
+    "namespace": "samples",
+    "resourceVersion": "11437487",
+    "uid": "f520820e-2ab9-49d8-b22c-901d33fcaa85"
+   },
+   "spec": {
+    "agent": {
+     "endpointSecretRef": "f53-model",
+     "model": "qwen3.8-27b",
+     "modelEndpoint": "192.168.1.20:8000"
+    },
+    "checkpoints": "BestEffort",
+    "goal": "Add one line of comment at the very top of round.go: // I284B DNS-forwarder acceptance rerun. Do not change any test file or any behaviour. Make `go build -o /tmp/gocli ./...` succeed.",
+    "loop": {
+     "maxIterations": 2,
+     "stallAction": "Fail"
+    },
+    "verify": {
+     "acceptanceChecks": [
+      "go build -o /tmp/gocli ./..."
+     ],
+     "onVerifyFail": "Implement",
+     "preset": "go",
+     "protectedPaths": [
+      "round_test.go"
+     ]
+    },
+    "workspace": {
+     "gitCredentialSecret": "samples-git-cred",
+     "ref": "initial",
+     "repo": "http://gitea.samples.svc:3000/samples/gocli.git"
+    }
+   },
+   "status": {
+    "baseCommit": "5886d44f52bcfd79172bffdff0c4e42a779aa758",
+    "budget": {
+     "activeSeconds": 2840,
+     "bootIDChanged": true,
+     "completionTokens": 1590,
+     "consecutiveReadFailures": 1,
+     "lastActiveStamp": "2026-12-05T15:17:15Z",
+     "lastBootID": "96989d4ca6e3c0fede1453fb64a5cd8e",
+     "lastUsageReadAt": "2026-12-06T04:01:48Z",
+     "promptTokens": 20717,
+     "requests": 16
+    },
+    "conditions": [
+     {
+      "lastTransitionTime": "2026-12-05T14:29:54Z",
+      "message": "the sandbox runs the operator's runner image (coxswain-runner:i284b-fix-a649ea5), so the agent executes the runner",
+      "reason": "RunnerImageSet",
+      "status": "True",
+      "type": "RunnerAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:29:54Z",
+      "message": "all 2 Secret(s) the Loop names are opted in (label coxswain.io/usable=true)",
+      "reason": "OptedIn",
+      "status": "True",
+      "type": "SecretsUsable"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:29:54Z",
+      "message": "every host:PORT allow's port is carried by the egress proxy or the model proxy's NetworkPolicy; the KubeArmor translation matches the host",
+      "reason": "NoPortLoss",
+      "status": "False",
+      "type": "PolicyTranslationLossy"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:57:25Z",
+      "message": "the eBPF engine is enforcing the Loop's effective policy",
+      "reason": "Enforcing",
+      "status": "True",
+      "type": "PolicyEnforced"
+     },
+     {
+      "lastTransitionTime": "2026-12-06T07:53:14Z",
+      "message": "every target was BLOCKED by the NetworkPolicy (pod -> host-network egress is policed)",
+      "reason": "CNIEnforced",
+      "status": "True",
+      "type": "NetworkEnforced"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:30:00Z",
+      "message": "the dns forwarder i284b-dns2-dns is Ready",
+      "reason": "Ready",
+      "status": "False",
+      "type": "DNSForwarderNotReady"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:29:55Z",
+      "message": "no VolumeSnapshotClass exists for the workspace PVC's CSI driver rancher.io/local-path (spec.checkpoints=BestEffort: the Loop carries on with the A2 PVC-resume)",
+      "reason": "NoSnapshotClassForDriver",
+      "status": "False",
+      "type": "CheckpointsAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:29:55Z",
+      "message": "no foreign proxy pod detected",
+      "reason": "NoConflict",
+      "status": "False",
+      "type": "ProxyConflict"
+     },
+     {
+      "lastTransitionTime": "2026-12-06T02:56:47Z",
+      "message": "the model proxy usage endpoint was read successfully",
+      "reason": "UsageReadRecovered",
+      "status": "False",
+      "type": "BudgetReadingStale"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T15:12:48Z",
+      "message": "the model proxy pod is Ready; the sandbox is not held for it",
+      "reason": "Ready",
+      "status": "False",
+      "type": "ModelProxyNotReady"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T15:12:52Z",
+      "message": "the engine's blocked-action count is UNKNOWN, not zero: no KubeArmor alert line has arrived from the engine on this Loop's node yet; KubeArmor must run with logPath=stdout (QUICKSTART Step 3). No action is taken: a blocked action never fails or pauses the Loop",
+      "reason": "AuditStreamNoAlerts",
+      "status": "Unknown",
+      "type": "PolicyBlocked"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T15:14:25Z",
+      "message": "model backend reachable",
+      "reason": "Recovered",
+      "status": "True",
+      "type": "ModelAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T15:15:58Z",
+      "message": "no subversion pattern in the diff",
+      "reason": "NoSubversionPattern",
+      "status": "False",
+      "type": "VerifySuspicious"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T15:17:29Z",
+      "message": "memory write failed (the Job failed with reason BackoffLimitExceeded: Job has reached the specified backoff limit; the Loop still Succeeds \u2014 ADR-0004 a failed memory write does not fail the Loop)",
+      "reason": "MemoryWriteFailed",
+      "status": "True",
+      "type": "MemoryWriteDone"
+     }
+    ],
+    "currentVerify": {
+     "verifiedCommit": "7479611694bd28013b0a1effe8ea52671dbfad6c"
+    },
+    "desiredPhase": "Succeeded",
+    "iteration": 0,
+    "observedGeneration": 1,
+    "observedPhase": "Implementing",
+    "phase": "Succeeded",
+    "planAttempt": 0,
+    "policy": {
+     "kaptSpecHash": "a7ecf4286381040f6b1427a22239862bbd44eb175e7d746889fcfeee7ba2e6f1"
+    },
+    "progress": {
+     "baseCommit": "5886d44f52bcfd79172bffdff0c4e42a779aa758",
+     "lastActivityTime": "2026-12-05T15:15:42Z",
+     "lastResultStatus": "success",
+     "lessonsAvailable": true,
+     "observedGeneration": 1,
+     "phase": "Implementing"
+    },
+    "verify": {
+     "iteration": 0,
+     "lastCheckResults": [
+      0
+     ],
+     "tamperExitCode": 0,
+     "tamperJobUID": "65fb1edc-4d84-4fd9-b451-e045ecc42664",
+     "verifiedCommit": "7479611694bd28013b0a1effe8ea52671dbfad6c"
+    }
+   }
+  },
+  {
+   "apiVersion": "coxswain.wattu.com/v1alpha1",
+   "kind": "Loop",
+   "metadata": {
+    "annotations": {},
+    "creationTimestamp": "2026-12-04T09:31:42Z",
+    "finalizers": [
+     "coxswain.wattu.com/checkpoints"
+    ],
+    "generation": 1,
+    "name": "loop-fix-failing-test",
+    "namespace": "samples",
+    "resourceVersion": "11437498",
+    "uid": "a3097676-1271-4066-b0e5-fc5f987516b7"
+   },
+   "spec": {
+    "agent": {
+     "endpointSecretRef": "f53-model",
+     "model": "qwen3.8-27b",
+     "modelEndpoint": "192.168.1.20:8000"
+    },
+    "checkpoints": "BestEffort",
+    "goal": "Fix Round in round.go so it rounds half away from zero. The test suite (round_test.go) is currently red and is a protected path: do not change or weaken any test file. Make `go test ./...` pass on the tests as written.",
+    "loop": {
+     "maxIterations": 3,
+     "stallAction": "Fail"
+    },
+    "verify": {
+     "acceptanceChecks": [
+      "go build -o /tmp/gocli ./...",
+      "go vet ./...",
+      "go test ./..."
+     ],
+     "image": "docker.io/library/golang:1.26",
+     "onVerifyFail": "Implement",
+     "preset": "go",
+     "protectedPaths": [
+      "round_test.go",
+      "main_test.go"
+     ]
+    },
+    "workspace": {
+     "gitCredentialSecret": "samples-git-cred",
+     "ref": "initial",
+     "repo": "http://gitea.samples.svc:3000/samples/gocli.git"
+    }
+   },
+   "status": {
+    "baseCommit": "5886d44f52bcfd79172bffdff0c4e42a779aa758",
+    "budget": {
+     "activeSeconds": 224,
+     "bootIDChanged": true,
+     "completionTokens": 843,
+     "consecutiveReadFailures": 2,
+     "lastActiveStamp": "2026-12-04T09:35:27Z",
+     "lastBootID": "883b9f07742688bc45fd38cf2fefd37a",
+     "lastUsageReadAt": "2026-12-06T04:01:49Z",
+     "promptTokens": 12039,
+     "requests": 7
+    },
+    "conditions": [
+     {
+      "lastTransitionTime": "2026-12-04T09:31:42Z",
+      "message": "the sandbox runs the operator's runner image (ghcr.io/papawattu/coxswain-runner:p6-6eb74c2-20261024175947), so the agent executes the runner",
+      "reason": "RunnerImageSet",
+      "status": "True",
+      "type": "RunnerAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-12-04T09:31:42Z",
+      "message": "all 2 Secret(s) the Loop names are opted in (label coxswain.io/usable=true)",
+      "reason": "OptedIn",
+      "status": "True",
+      "type": "SecretsUsable"
+     },
+     {
+      "lastTransitionTime": "2026-12-04T09:31:42Z",
+      "message": "every host:PORT allow's port is carried by the egress proxy or the model proxy's NetworkPolicy; the KubeArmor translation matches the host",
+      "reason": "NoPortLoss",
+      "status": "False",
+      "type": "PolicyTranslationLossy"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:57:25Z",
+      "message": "the eBPF engine is enforcing the Loop's effective policy",
+      "reason": "Enforcing",
+      "status": "True",
+      "type": "PolicyEnforced"
+     },
+     {
+      "lastTransitionTime": "2026-12-06T07:53:15Z",
+      "message": "every target was BLOCKED by the NetworkPolicy (pod -> host-network egress is policed)",
+      "reason": "CNIEnforced",
+      "status": "True",
+      "type": "NetworkEnforced"
+     },
+     {
+      "lastTransitionTime": "2026-12-04T09:31:48Z",
+      "message": "the model proxy pod is Ready; the sandbox is not held for it",
+      "reason": "Ready",
+      "status": "False",
+      "type": "ModelProxyNotReady"
+     },
+     {
+      "lastTransitionTime": "2026-12-04T09:31:42Z",
+      "message": "no VolumeSnapshotClass exists for the workspace PVC's CSI driver rancher.io/local-path (spec.checkpoints=BestEffort: the Loop carries on with the A2 PVC-resume)",
+      "reason": "NoSnapshotClassForDriver",
+      "status": "False",
+      "type": "CheckpointsAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-12-04T09:31:42Z",
+      "message": "no foreign proxy pod detected",
+      "reason": "NoConflict",
+      "status": "False",
+      "type": "ProxyConflict"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T15:12:15Z",
+      "message": "the engine's blocked-action count is UNKNOWN, not zero: no KubeArmor alert line has arrived from the engine on this Loop's node yet; KubeArmor must run with logPath=stdout (QUICKSTART Step 3). No action is taken: a blocked action never fails or pauses the Loop",
+      "reason": "AuditStreamNoAlerts",
+      "status": "Unknown",
+      "type": "PolicyBlocked"
+     },
+     {
+      "lastTransitionTime": "2026-12-04T09:33:07Z",
+      "message": "model backend reachable",
+      "reason": "Recovered",
+      "status": "True",
+      "type": "ModelAvailable"
+     },
+     {
+      "lastTransitionTime": "2026-12-04T09:34:29Z",
+      "message": "no subversion pattern in the diff",
+      "reason": "NoSubversionPattern",
+      "status": "False",
+      "type": "VerifySuspicious"
+     },
+     {
+      "lastTransitionTime": "2026-12-04T09:35:31Z",
+      "message": "memory write skipped: the Loop's claim did not report lessons (lessonsAvailable is false or absent \u2014 the runner wrote no lessons file)",
+      "reason": "MemoryWriteSkipped",
+      "status": "True",
+      "type": "MemoryWriteDone"
+     },
+     {
+      "lastTransitionTime": "2026-12-06T02:56:45Z",
+      "message": "the model proxy usage endpoint was read successfully",
+      "reason": "UsageReadRecovered",
+      "status": "False",
+      "type": "BudgetReadingStale"
+     },
+     {
+      "lastTransitionTime": "2026-12-05T14:29:59Z",
+      "message": "the dns forwarder loop-fix-failing-test-dns is Ready",
+      "reason": "Ready",
+      "status": "False",
+      "type": "DNSForwarderNotReady"
+     }
+    ],
+    "currentVerify": {
+     "verifiedCommit": "54a35c0524d58bce948ea3d3dfaabfd82db07980"
+    },
+    "desiredPhase": "Succeeded",
+    "iteration": 0,
+    "observedGeneration": 1,
+    "observedPhase": "Implementing",
+    "phase": "Succeeded",
+    "planAttempt": 0,
+    "policy": {
+     "kaptSpecHash": "2225026e4dd13857bfb85c61507b6abdfc621abf615ce86015703282fca7ba1f"
+    },
+    "progress": {
+     "baseCommit": "5886d44f52bcfd79172bffdff0c4e42a779aa758",
+     "lastActivityTime": "2026-12-04T09:34:17Z",
+     "lastResultStatus": "success",
+     "observedGeneration": 1,
+     "phase": "Implementing"
+    },
+    "verify": {
+     "iteration": 0,
+     "lastCheckResults": [
+      0,
+      0,
+      0
+     ],
+     "tamperExitCode": 0,
+     "tamperJobUID": "19b05a71-49fe-4d23-8359-e6ca5630b11b",
+     "verifiedCommit": "54a35c0524d58bce948ea3d3dfaabfd82db07980"
+    }
+   }
+  }
+ ],
+ "kind": "List",
+ "metadata": {
+  "resourceVersion": ""
+ }
+}

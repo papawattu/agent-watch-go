@@ -246,7 +246,13 @@ func whoCmd(d Deps) *cobra.Command {
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\n", r.Name, r.Persona, state, status,
 					dash(runtimeText(e)), dash(r.Model), mcpText(e), toolsText(e), r.Unread)
 			}
-			return tw.Flush()
+			if err := tw.Flush(); err != nil {
+				return err
+			}
+			if cx, err := d.cox(p); err == nil { // D97
+				fmt.Fprintln(out, loopSummary(cx))
+			}
+			return nil
 		},
 	}
 	c.Flags().BoolVar(&asJSON, "json", false, "JSON output")

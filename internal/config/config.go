@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -75,7 +76,28 @@ type UI struct {
 	Crumbsless  bool     `toml:"crumbsless"`
 }
 
+// Coxswain is [coxswain] in aw.toml: watching and driving coxswain Loops (D95). nil = off.
+type Coxswain struct {
+	Context    string   `toml:"context"` // required: aw never uses the ambient kubeconfig context
+	Namespaces []string `toml:"namespaces"`
+	Selector   string   `toml:"selector"`
+	Poll       Duration `toml:"poll"`
+	Kubectl    string   `toml:"kubectl"`
+	Cox        string   `toml:"cox"`
+	Alert      []string `toml:"alert"` // which Loop events mail the human
+	// Phase B: remote team members (docs/specs/coxswain-remote-agents.md).
+	Repo      string `toml:"repo"`
+	GitRemote string `toml:"git_remote"`
+	GitSecret string `toml:"git_secret"`
+	MaxLoops  int    `toml:"max_loops"`
+	MaxRounds int    `toml:"max_rounds"`
+}
+
+// LoopAlerts are the Loop events the watcher can mail about.
+var LoopAlerts = []string{"approval", "failed", "paused", "delivered", "suspicious"}
+
 type Config struct {
+	Coxswain *Coxswain
 	UI       UI
 	Settings Settings
 	Agents   []Agent                // sorted by name
@@ -96,6 +118,7 @@ type file struct {
 	Agent    []agentSpec            `toml:"agent"`
 	Prices   map[string]usage.Price `toml:"prices"`
 	UI       UI                     `toml:"ui"`
+	Coxswain *Coxswain              `toml:"coxswain"`
 }
 
 // Load reads and parses an aw.toml file.
@@ -137,6 +160,34 @@ func Parse(data []byte, personas map[string]*persona.Persona) (*Config, error) {
 		}
 	}
 	applyDefaults(&f.Settings)
+	if x := f.Coxswain; x != nil {
+		if x.Context == "" {
+			return nil, fmt.Errorf("coxswain: context is required (a kubeconfig context; aw never uses the current one)")
+		}
+		if x.Poll.D == 0 {
+			x.Poll.D = 15 * time.Second
+		}
+		if x.Kubectl == "" {
+			x.Kubectl = "kubectl"
+		}
+		if x.Cox == "" {
+			x.Cox = "kubectl-cox"
+		}
+		if x.Alert == nil {
+			x.Alert = []string{"approval", "failed", "paused", "suspicious"}
+		}
+		for _, a := range x.Alert {
+			if !slices.Contains(LoopAlerts, a) {
+				return nil, fmt.Errorf("coxswain: alert %q is not one of %s", a, strings.Join(LoopAlerts, ", "))
+			}
+		}
+		if x.MaxLoops == 0 {
+			x.MaxLoops = 1
+		}
+		if x.MaxRounds == 0 {
+			x.MaxRounds = 2
+		}
+	}
 	if f.UI.RefreshMS == 0 {
 		f.UI.RefreshMS = 1000
 	}
@@ -207,7 +258,7 @@ func Parse(data []byte, personas map[string]*persona.Persona) (*Config, error) {
 		a.Cmd = s.Cmd
 	}
 
-	c := &Config{Settings: f.Settings, Prices: f.Prices, UI: f.UI}
+	c := &Config{Settings: f.Settings, Prices: f.Prices, UI: f.UI, Coxswain: f.Coxswain}
 	for _, a := range agents {
 		c.Agents = append(c.Agents, *a)
 	}

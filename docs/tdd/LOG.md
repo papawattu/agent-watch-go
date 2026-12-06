@@ -2276,3 +2276,62 @@ The human restarted coxswain by killing each agent's tmux session. `aw down` wou
 - **Mutation checks:**
   - Caught: empty-enter, scroll, reset-on-typing (after a test was added) and the old typed-wins behaviour.
   - typed-wins first survived because no test chose with the arrows and then pressed enter on an alias. That gap hid the bug above.
+
+---
+
+## Cycle 21: coxswain phase A, part 1: config, reading Loops, `aw loop`, `aw who`
+
+Specs: `docs/specs/coxswain-loops.md` §A1, A2, A4 and A6 (decided 2026-12-06), and phase B in `coxswain-remote-agents.md`.
+
+### Decisions made while planning
+- **D94 `internal/coxswain`:**
+  - **`Runner`:** runs an argv (no shell) and returns stdout, or an error that carries stderr.
+  - **`Client{Context, Namespaces, Selector, Kubectl, Cox, Run}`:**
+    - `List()` runs `kubectl --context C get loops.coxswain.wattu.com -n NS -o json` once per namespace (`-A` when there are none), plus `-l` when a selector is set.
+    - `Cox(ns, args...)` runs `kubectl-cox --context C -n NS args...`.
+  - **`Loop`:** decoded into aw's own struct; a missing or unknown field is empty, never an error. Tokens come from `budget.promptTokens` + `budget.completionTokens`, and the cost from `budget.costUsd` (a string), empty when absent.
+  - **`ValidName`:** DNS-1035, checked before any name reaches an argv.
+- **D95 `[coxswain]` config:**
+  - `context` is required, with no ambient default.
+  - `namespaces`, `selector`, `poll` (default 15s), `kubectl`, `cox`.
+  - `alert` (default `approval`, `failed`, `paused`, `suspicious`). The phase B keys are parsed now, used later.
+  - No section means the feature is off.
+- **D96 `aw loop`:**
+  - `list [--json]`; `show`, `history`, `logs [--component]`, `plan` and `diff`, which pass through `kubectl-cox`.
+  - `approve`, `reject --reason`, `pause`, `resume`, `retry` and `redeliver` are human-only (`$AW_AGENT` set: "loop approval is for the human", or "... for the human" for the others).
+  - A loop is named `ns/name` or `name`. A bare name must be unique across the listed namespaces.
+- **D97 `aw who`:** one line after the agents:
+  - `coxswain (ctx): N loops — 1 awaiting approval, 1 failed, 2 running`;
+  - or `coxswain: unreachable (<first line of the error>)`.
+
+### Plan
+- **X1 Decode:**
+  - The real fixture (8 Loops from kind-coxswain) decodes with names, namespaces, phases and goals.
+  - i284a-clone has 24403 tokens and `lastActivityTime` 2026-11-30T22:38:46Z. f48b-mount is Failed with reason SandboxFailed.
+  - The synthetic fixture covers the other states: AwaitingApproval with planAttempt 2, Paused (from Implementing, with a reason), Delivered (branch, PR, cost, judge), VerifySuspicious, and an item with no status (phase "Pending").
+- **X2 List argv:**
+  - Exactly one `kubectl` argv per namespace, with `--context` always present.
+  - `-A` when there are no namespaces; `-l sel` when a selector is set.
+  - A runner error gives an error naming the context.
+- **X3 `ValidName`:** refuses `-rf`, `a;b`, `A` and the empty name; accepts `f70-fork`.
+- **C1 config:** the section is parsed with its defaults. An empty `context` is an error, and no section means nil.
+- **C2 `aw loop list`** prints NAME, NS, PHASE, ITER, WAITING and AGE from a fake runner. `aw loop list` with no `[coxswain]` says it's not configured.
+- **C3 `aw loop approve x`** as an agent fails and runs nothing. As the human it runs the exact argv: `kubectl-cox --context C -n NS approve x`. `reject` without `--reason` fails. A hostile name runs nothing.
+- **C4 `aw who`:** the summary line, the unreachable line, and nothing when the feature is off.
+
+### Red
+- **X1–X3:** red on assertions against stubs. The first compile failed because a field and a method were both named `Cox`; the fields are now `KubectlBin` and `CoxBin`.
+- **C2–C4:** red on assertions (`aw loop` existed but did nothing).
+- **C1 (config):** written in the same step as the code; the mutation check stood in for red.
+
+### Green
+- `internal/coxswain`: `Decode`, `Client.List`/`Cox`, `ValidName`, `Loop.Waiting`/`PhaseLabel`.
+- `Deps.Run` is the seam for kubectl and kubectl-cox. Tests run a fake cluster keyed by argv (`env.cluster`, `env.ran`).
+- `aw loop`: `list`; `show`, `history`, `plan`, `diff` and `logs`; and the human-only `approve`, `reject --reason`, `pause`, `resume`, `retry` and `redeliver`.
+- `aw who` ends with the coxswain line.
+- **One finding while making it green:** cobra rejects `-rf` as an unknown flag before `ValidName` sees it. That is also safe; the test passes it after `--` so the name check itself is tested.
+- **Smoke test against kind-coxswain:** `aw loop list` showed the 6 `samples` Loops, `aw loop history f70-fork` passed through, and `aw who` printed "6 loops — 1 failed, 5 done".
+
+### Mutation spot-checks
+- **Caught:** conditions count only when `True`, the human check, the reason check, the context requirement, and the 63-character limit.
+- **`pending` was missed at first:** no fixture had a status present with an empty phase, which is what a freshly created Loop looks like. Now caught.

@@ -1,0 +1,190 @@
+// Package coxswain reads and drives coxswain Loops through kubectl and kubectl-cox, using only
+// coxswain's own interfaces (no client-go, no writes except through kubectl-cox) (D94).
+package coxswain
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Resource is the Loop CRD as kubectl names it.
+const Resource = "loops.coxswain.wattu.com"
+
+// Loop is the part of a coxswain Loop aw uses. Missing fields are empty: the CRD is v1alpha1.
+type Loop struct {
+	Name, Namespace, Goal, Repo, Phase string
+	Created, Active                    time.Time // creation; status.progress.lastActivityTime
+	Iteration, PlanAttempt, Tokens     int
+	PausedFrom, PausedReason           string
+	Blocked, Rejection, Judge          string // progress.blockedReason, approval.lastRejectionReason, judgeSummary
+	Branch, PR, Cost                   string // delivery.branch, delivery.prURL, budget.costUsd
+	FailedReason                       string // the Failed condition's reason, when it's True
+	Delivered, Suspicious              bool   // the Delivered and VerifySuspicious conditions
+	Labels                             map[string]string
+}
+
+// Waiting says what the Loop waits on, if anything: "approval" or "blocked: <reason>".
+func (l Loop) Waiting() string {
+	switch {
+	case l.Phase == "AwaitingApproval":
+		return "approval"
+	case l.Blocked != "":
+		return "blocked: " + l.Blocked
+	}
+	return ""
+}
+
+// PhaseLabel is the phase, with where a pause came from: Paused←Implementing.
+func (l Loop) PhaseLabel() string {
+	if l.Phase == "Paused" && l.PausedFrom != "" {
+		return l.Phase + "←" + l.PausedFrom
+	}
+	return l.Phase
+}
+
+type wire struct {
+	Items []struct {
+		Metadata struct {
+			Name, Namespace   string
+			CreationTimestamp time.Time
+			Labels            map[string]string
+		}
+		Spec struct {
+			Goal      string
+			Workspace struct{ Repo string }
+		}
+		Status *struct {
+			Phase                                  string
+			Iteration, PlanAttempt                 int
+			PausedFrom, PausedReason, JudgeSummary string
+			Approval                               struct{ LastRejectionReason string }
+			Progress                               struct {
+				LastActivityTime *time.Time
+				BlockedReason    string
+			}
+			Delivery struct {
+				Branch string
+				PRURL  string `json:"prURL"`
+			}
+			Budget struct {
+				PromptTokens, CompletionTokens int
+				CostUsd                        string
+			}
+			Conditions []struct{ Type, Status, Reason string }
+		}
+	}
+}
+
+// Decode reads `kubectl get loops -o json` output.
+func Decode(raw []byte) ([]Loop, error) {
+	var w wire
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return nil, fmt.Errorf("decoding loops: %w", err)
+	}
+	var out []Loop
+	for _, it := range w.Items {
+		l := Loop{Name: it.Metadata.Name, Namespace: it.Metadata.Namespace, Created: it.Metadata.CreationTimestamp,
+			Labels: it.Metadata.Labels, Goal: it.Spec.Goal, Repo: it.Spec.Workspace.Repo, Phase: "Pending"}
+		if s := it.Status; s != nil {
+			if s.Phase != "" {
+				l.Phase = s.Phase
+			}
+			l.Iteration, l.PlanAttempt = s.Iteration, s.PlanAttempt
+			l.PausedFrom, l.PausedReason, l.Judge = s.PausedFrom, s.PausedReason, s.JudgeSummary
+			l.Rejection, l.Blocked = s.Approval.LastRejectionReason, s.Progress.BlockedReason
+			if s.Progress.LastActivityTime != nil {
+				l.Active = *s.Progress.LastActivityTime
+			}
+			l.Branch, l.PR = s.Delivery.Branch, s.Delivery.PRURL
+			l.Tokens, l.Cost = s.Budget.PromptTokens+s.Budget.CompletionTokens, s.Budget.CostUsd
+			for _, c := range s.Conditions {
+				if c.Status != "True" {
+					continue
+				}
+				switch c.Type {
+				case "Failed":
+					l.FailedReason = c.Reason
+				case "Delivered":
+					l.Delivered = true
+				case "VerifySuspicious":
+					l.Suspicious = true
+				}
+			}
+		}
+		out = append(out, l)
+	}
+	return out, nil
+}
+
+// Runner runs an argv without a shell, returning stdout, or an error carrying stderr.
+type Runner interface {
+	Run(argv []string) ([]byte, error)
+}
+
+// Client reaches one cluster context.
+type Client struct {
+	Context            string
+	Namespaces         []string // none = all (-A)
+	Selector           string
+	KubectlBin, CoxBin string
+	Run                Runner
+}
+
+// List gets the Loops in every configured namespace.
+func (c *Client) List() ([]Loop, error) {
+	scopes := [][]string{{"-A"}}
+	if len(c.Namespaces) > 0 {
+		scopes = nil
+		for _, ns := range c.Namespaces {
+			scopes = append(scopes, []string{"-n", ns})
+		}
+	}
+	var out []Loop
+	for _, sc := range scopes {
+		argv := append([]string{c.KubectlBin, "--context", c.Context, "get", Resource}, sc...)
+		if c.Selector != "" {
+			argv = append(argv, "-l", c.Selector)
+		}
+		raw, err := c.Run.Run(append(argv, "-o", "json"))
+		if err != nil {
+			return nil, fmt.Errorf("coxswain (%s): %w", c.Context, err)
+		}
+		ls, err := Decode(raw)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ls...)
+	}
+	return out, nil
+}
+
+// Cox runs kubectl-cox with the context and namespace.
+func (c *Client) Cox(ns string, args ...string) ([]byte, error) {
+	return c.Run.Run(append([]string{c.CoxBin, "--context", c.Context, "-n", ns}, args...))
+}
+
+var dns1035 = regexp.MustCompile(`^[a-z]([-a-z0-9]*[a-z0-9])?$`)
+
+// ValidName checks a Loop name against coxswain's DNS-1035 rule before it reaches an argv.
+func ValidName(name string) error {
+	if len(name) > 63 || !dns1035.MatchString(name) {
+		return fmt.Errorf("%q is not a Loop name (lower-case letters, digits and -, starting with a letter)", oneLine(name))
+	}
+	return nil
+}
+
+func oneLine(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+	if len(s) > 60 {
+		s = s[:57] + "..."
+	}
+	return s
+}

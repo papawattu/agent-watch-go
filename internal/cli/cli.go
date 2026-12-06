@@ -38,8 +38,9 @@ type Deps struct {
 	Exec           func(argv []string) error // replaces the process (attach)
 	Now            func() time.Time
 	AwBin          string
-	RunTUI         func(m tea.Model) error    // runs the TUI program; nil means a real full-screen one
-	LookPath       func(program string) error // finds an agent CLI (D28); nil means the real PATH lookup
+	RunTUI         func(m tea.Model) error             // runs the TUI program; nil means a real full-screen one
+	LookPath       func(program string) error          // finds an agent CLI (D28); nil means the real PATH lookup
+	Run            func(argv []string) ([]byte, error) // runs kubectl and kubectl-cox (D94); nil means the real ones
 }
 
 // NewRoot builds the aw command tree.
@@ -55,7 +56,7 @@ func NewRoot(d Deps) *cobra.Command {
 		initCmd(d),
 		upCmd(d), downCmd(d), restartCmd(d), whoCmd(d), attachCmd(d), statusCmd(d),
 		promptCmd(d), peekCmd(d), watchCmd(d),
-		mailCmd(d), taskCmd(d), reviewCmd(d), mergeCmd(d), checkCmd(d), tuiCmd(d), planCmd(d), backlogCmd(d), usageCmd(d),
+		mailCmd(d), taskCmd(d), reviewCmd(d), mergeCmd(d), checkCmd(d), tuiCmd(d), planCmd(d), backlogCmd(d), usageCmd(d), loopCmd(d),
 	)
 	return root
 }

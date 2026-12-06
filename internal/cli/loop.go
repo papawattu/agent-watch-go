@@ -1,0 +1,249 @@
+package cli
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"agent-watch/internal/coxswain"
+)
+
+// execRunner runs kubectl and kubectl-cox for real; the error carries their stderr.
+type execRunner struct{}
+
+func (execRunner) Run(argv []string) ([]byte, error) {
+	var stderr bytes.Buffer
+	c := exec.Command(argv[0], argv[1:]...)
+	c.Stderr = &stderr
+	out, err := c.Output()
+	if err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return out, errors.New(msg)
+		}
+		return out, err
+	}
+	return out, nil
+}
+
+type runFunc func(argv []string) ([]byte, error)
+
+func (f runFunc) Run(argv []string) ([]byte, error) { return f(argv) }
+
+// cox is the project's coxswain client, or an error when [coxswain] isn't configured.
+func (d Deps) cox(p *project) (*coxswain.Client, error) {
+	x := p.Config.Coxswain
+	if x == nil {
+		return nil, errors.New("coxswain is not configured (add [coxswain] with a context to .aw/aw.toml)")
+	}
+	var r coxswain.Runner = execRunner{}
+	if d.Run != nil {
+		r = runFunc(d.Run)
+	}
+	return &coxswain.Client{Context: x.Context, Namespaces: x.Namespaces, Selector: x.Selector,
+		KubectlBin: x.Kubectl, CoxBin: x.Cox, Run: r}, nil
+}
+
+// findLoop resolves "ns/name" or a name unique across the listed loops.
+func findLoop(c *coxswain.Client, ref string) (ns, name string, err error) {
+	ns, name, qualified := strings.Cut(ref, "/")
+	if !qualified {
+		ns, name = "", ref
+	}
+	if err := coxswain.ValidName(name); err != nil {
+		return "", "", err
+	}
+	if qualified {
+		if err := coxswain.ValidName(ns); err != nil {
+			return "", "", fmt.Errorf("namespace: %w", err)
+		}
+		return ns, name, nil
+	}
+	ls, err := c.List()
+	if err != nil {
+		return "", "", err
+	}
+	var found []string
+	for _, l := range ls {
+		if l.Name == name {
+			found = append(found, l.Namespace)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return "", "", fmt.Errorf("no loop %q in %s", name, c.Context)
+	case 1:
+		return found[0], name, nil
+	}
+	return "", "", fmt.Errorf("loop %q is in several namespaces (%s): name it as ns/%s", name, strings.Join(found, ", "), name)
+}
+
+// loopSummary is aw who's coxswain line (D97).
+func loopSummary(c *coxswain.Client) string {
+	ls, err := c.List()
+	if err != nil {
+		first, _, _ := strings.Cut(err.Error(), "\n")
+		return "coxswain: unreachable (" + first + ")"
+	}
+	counts := map[string]int{}
+	for _, l := range ls {
+		counts[loopGroup(l)]++
+	}
+	var parts []string
+	for _, g := range []string{"awaiting approval", "paused", "failed", "running", "done"} {
+		if counts[g] > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", counts[g], g))
+		}
+	}
+	s := fmt.Sprintf("coxswain (%s): %d loops", c.Context, len(ls))
+	if len(parts) > 0 {
+		s += " — " + strings.Join(parts, ", ")
+	}
+	return s
+}
+
+func loopGroup(l coxswain.Loop) string {
+	switch l.Phase {
+	case "AwaitingApproval":
+		return "awaiting approval"
+	case "Paused":
+		return "paused"
+	case "Failed":
+		return "failed"
+	case "Succeeded":
+		return "done"
+	}
+	return "running"
+}
+
+func loopCmd(d Deps) *cobra.Command {
+	c := &cobra.Command{Use: "loop", Short: "Watch and drive coxswain Loops (needs [coxswain] in aw.toml)"}
+	client := func() (*coxswain.Client, error) {
+		p, err := d.load()
+		if err != nil {
+			return nil, err
+		}
+		return d.cox(p)
+	}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List Loops",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cx, err := client()
+			if err != nil {
+				return err
+			}
+			ls, err := cx.List()
+			if err != nil {
+				return err
+			}
+			now := d.Now()
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+			fmt.Fprintln(tw, "NAME\tNS\tPHASE\tITER\tWAITING\tTOKENS\tPR\tAGE")
+			for _, l := range ls {
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%d\t%s\t%s\n", l.Name, l.Namespace, l.PhaseLabel(), l.Iteration,
+					dash(l.Waiting()), l.Tokens, dash(l.PR), ago(now, l.Created))
+			}
+			return tw.Flush()
+		},
+	}
+	c.AddCommand(list)
+	// Reading: anyone (Q4).
+	for _, r := range []struct{ use, cox, short string }{
+		{"show", "describe", "Describe a Loop"},
+		{"history", "history", "A Loop's decisions"},
+		{"plan", "plan", "A Loop's current plan"},
+		{"diff", "diff", "A Loop's plan against the last approved one"},
+	} {
+		c.AddCommand(&cobra.Command{
+			Use: r.use + " <loop>", Short: r.short, Args: cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error { return passThrough(cmd, client, args[0], r.cox) },
+		})
+	}
+	var component string
+	logs := &cobra.Command{
+		Use: "logs <loop>", Short: "A Loop's logs", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return passThrough(cmd, client, args[0], "logs", "--component", component, "--tail", "500")
+		},
+	}
+	logs.Flags().StringVar(&component, "component", "agent", "agent, proxy, verify or deliver")
+	c.AddCommand(logs)
+	// Acting: the human only (Principle 2, Q3).
+	human := func(verb string) error {
+		if a := d.Getenv("AW_AGENT"); a != "" {
+			return fmt.Errorf("aw loop %s is for the human (you are %s)", verb, a)
+		}
+		return nil
+	}
+	for _, v := range []struct{ verb, short string }{
+		{"approve", "Approve a Loop's plan"},
+		{"pause", "Pause a Loop"},
+		{"resume", "Resume a paused Loop"},
+		{"retry", "Retry a Loop that failed in its sandbox"},
+		{"redeliver", "Retry a Loop's failed delivery"},
+	} {
+		c.AddCommand(&cobra.Command{
+			Use: v.verb + " <loop>", Short: v.short + " (human only)", Args: cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if err := human(v.verb); err != nil {
+					return err
+				}
+				return passThrough(cmd, client, args[0], v.verb)
+			},
+		})
+	}
+	var reason string
+	reject := &cobra.Command{
+		Use: "reject <loop> --reason <why>", Short: "Reject a Loop's plan (human only)", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := human("reject"); err != nil {
+				return err
+			}
+			if strings.TrimSpace(reason) == "" {
+				return errors.New("reject needs --reason: the Loop re-plans with it")
+			}
+			return passThrough(cmd, client, args[0], "reject", "--reason", reason)
+		},
+	}
+	reject.Flags().StringVar(&reason, "reason", "", "why (the Loop re-plans with it)")
+	c.AddCommand(reject)
+	return c
+}
+
+// passThrough runs kubectl-cox <verb> <loop> <extra...> and prints its output.
+func passThrough(cmd *cobra.Command, client func() (*coxswain.Client, error), ref, verb string, extra ...string) error {
+	cx, err := client()
+	if err != nil {
+		return err
+	}
+	ns, name, err := findLoop(cx, ref)
+	if err != nil {
+		return err
+	}
+	out, err := cx.Cox(ns, append([]string{verb, name}, extra...)...)
+	cmd.OutOrStdout().Write(out)
+	return err
+}
+
+func ago(now, t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	d := now.Sub(t)
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd", int(d.Hours()/24))
+}

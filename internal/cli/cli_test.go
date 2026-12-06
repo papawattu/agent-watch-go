@@ -24,6 +24,10 @@ type env struct {
 	tuis  []tea.Model // models passed to Deps.RunTUI
 	clk   time.Time   // shared across invocations, +1s per Now() call
 	path  []string    // the agent CLIs the fake PATH holds (D28)
+	// A fake cluster for kubectl and kubectl-cox (D94): stdout by argv; every argv run is in ran.
+	cluster    map[string][]byte
+	clusterErr error
+	ran        [][]string
 }
 
 func newEnv(t *testing.T) *env {
@@ -61,6 +65,13 @@ func (e *env) deps(as string, out, errb *bytes.Buffer, stdin string) Deps {
 		Now:    func() time.Time { e.clk = e.clk.Add(time.Second); return e.clk },
 		AwBin:  "/bin/aw",
 		RunTUI: func(m tea.Model) error { e.tuis = append(e.tuis, m); return nil },
+		Run: func(argv []string) ([]byte, error) {
+			e.ran = append(e.ran, argv)
+			if e.clusterErr != nil {
+				return nil, e.clusterErr
+			}
+			return e.cluster[strings.Join(argv, " ")], nil
+		},
 		LookPath: func(p string) error {
 			for _, have := range e.path {
 				if p == have {

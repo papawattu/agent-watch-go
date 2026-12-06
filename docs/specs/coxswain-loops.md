@@ -1,6 +1,6 @@
 # Spec: watch and drive coxswain Loops from aw
 
-**Status:** draft. The open decisions (Q1–Q6) need the human's answers. Author: Claude, 2026-12-05.
+**Status:** decided (the human, 2026-12-06), see Decisions. Phase B is specified in [coxswain-remote-agents.md](coxswain-remote-agents.md). Author: Claude, 2026-12-05.
 
 ## Problem
 
@@ -152,6 +152,16 @@ Sketched here so phase A doesn't block it. It gets its own spec before it's buil
 - **Q4. Agent read access.** Should agents see Loops (`aw loop list/show`) in phase A? Proposed yes, read-only, so the orchestrator can report on them. That needs the agent's environment to reach the kubeconfig.
 - **Q5. Review feedback on a Loop's PR** (phase B): fork a new Loop with the review points, or hand the task to a local builder?
 - **Q6. Namespaces and selector.** Is one `samples`-style namespace per aw project the right default, or do you label Loops (`team=aw`) and use `-A` with a selector?
+
+## Decisions (the human, 2026-12-06)
+
+- **Q1:** yes. The human wants "some agents running locally and some remote via coxswain". Phase A is built first, then phase B straight on, as **remote team members**. See the phase B spec.
+- **Q2 (defaults taken):** approval, failed, paused and suspicious mail the human. `delivered` on an aw-owned Loop becomes a review request (phase B), and on any other Loop it mails the human.
+- **Q3:** the human only.
+- **Q4 (default taken):** agents may read Loops, but not act on them.
+- **Q5:** fork with the review points (phase B spec, D-B4).
+- **Q6 (default taken):** one namespace per aw project (`[coxswain] namespaces`), plus labels on every Loop aw creates.
+- **Survey, 2026-12-06:** the `kind-coxswain` context exists. Its cluster has 8 Loops (`samples`, `f48b-mount`, `i284a-kind`), so acceptance criterion 11 can run.
 
 ## Notes from the survey (2026-12-05)
 

@@ -1,0 +1,82 @@
+# Spec: remote team members on coxswain (phase B)
+
+**Status:** decided (the human, 2026-12-06): remote team members, fork on review feedback, human-only approval, phase A then phase B. Builds on [coxswain-loops.md](coxswain-loops.md) phase A. Author: Claude.
+
+## Problem
+
+The human wants a team that is partly local and partly remote. Some builders run in tmux here; others run as coxswain Loops in Kubernetes sandboxes. The orchestrator should be able to give work to either kind the same way, and the result should come back through the same review, merge and QA steps.
+
+## The model: a remote agent is a team member whose runtime is coxswain
+
+```toml
+[[agent]]
+name    = "cox-builder-1"
+persona = "builder"
+runtime = "coxswain"        # no tmux session; each task becomes a Loop
+template = "builder"        # .aw/loops/builder.yaml (optional; defaults below)
+```
+
+- **D-B1 Identity:** a coxswain agent is listed in `aw who`, `:agents`, the roster, `[team]` counts and groups like any agent.
+  - Its STATE is computed: `idle` (no active Loop), `busy` (a Loop is Planning, Implementing or Verifying), `waiting` (AwaitingApproval or Paused), or `error` (its last Loop Failed).
+  - It has no pane. Attach, prompt and the kickoff don't apply, and say so.
+  - Its mailbox exists, but nobody reads it. Mail to it is handled by the dispatcher (D-B3), not typed anywhere.
+- **D-B2 One Loop per task:** the orchestrator assigns a task to `cox-builder-1` with `aw task assign` as usual. The watcher's dispatcher then creates a Loop for it. The Loop is the agent's work on that task.
+  - A coxswain agent has at most `max_loops` active Loops (default 1). Extra tasks wait in `assigned`.
+- **D-B3 Dispatch** (the watcher, every coxswain poll):
+  - **Trigger:** a task in state `assigned` owned by a coxswain agent, with no active Loop.
+  - **Git out:** aw pushes the integration branch's head to the Loop's repo as `aw/<agent>/<task>-base` (`git push <remote> <sha>:refs/heads/aw/<agent>/T-n-base`), so the Loop starts from exactly what's merged here.
+  - **The Loop:** created with `kubectl apply` of the rendered template:
+    - goal: the task title and body; acceptance checks: from a fenced `checks` block in the body, else the template's;
+    - `workspace.ref` = the base branch;
+    - `delivery.mode = PullRequest`, `baseBranch` = the integration branch, `branchPrefix` = `aw/<agent>/`;
+    - `approval.mode = Manual` (the human approves every plan; Q3);
+    - labels `agent-watch/project`, `agent-watch/task` and `agent-watch/agent`;
+    - name `<agent>-<task>-<n>` (lower case, DNS-1035).
+  - **The task:** moves to `in-progress` (`From: watcher`, as if the agent started it), and `task.Branch` is set to the delivery branch.
+- **D-B4 Loop events become task moves, sent as the agent:**
+  - **AwaitingApproval:** the human gets the phase A approval mail. The task stays `in-progress`.
+  - **Delivered=True:**
+    - aw fetches the delivery branch into the local repo (`git fetch <remote> <branch>:<branch>`);
+    - it sends `review-request` to the task's reviewer, with the PR URL and the judge summary;
+    - the reviewer's `aw review checkout` works on that branch as on any builder's.
+  - **Failed (terminal):** the task goes to `blocked` with the reason, mailed to the orchestrator. A retryable failure (`SandboxFailed`) names `aw loop retry` for the human.
+  - **Paused:** the human gets the phase A mail. The task stays `in-progress`.
+- **D-B5 Review feedback forks** (Q5): `changes-requested` on a task owned by a coxswain agent creates a **new Loop** from the delivered branch:
+  - `workspace.ref` = the delivery branch;
+  - goal = the original goal, then "Review feedback to address:" and the mail's body.
+
+  Each round's work then builds on the last. This is a git-level fork; `kubectl-cox fork` needs a ready VolumeSnapshot checkpoint, which `checkpoints: BestEffort` doesn't promise.
+
+  After `max_rounds` (default 2) forks, the task goes `blocked` to the orchestrator instead.
+- **D-B6 Merge and QA are unchanged:** devops merges the fetched branch locally with `aw merge`, and qa's worktree follows main. The PR that coxswain opened stays open. Closing it is the human's job on the forge, outside aw (as in phase A, out of scope).
+
+## Configuration
+
+```toml
+[coxswain]
+context    = "kind-coxswain"
+namespaces = ["aw-coxswain"]       # aw creates its Loops in the first one
+repo       = "https://github.com/papawattu/coxswain.git"   # what Loops clone and deliver to
+git_remote = "origin"              # the local remote for the same repo (push base, fetch delivery)
+git_secret = "coxswain-git-cred"   # workspace.gitCredentialSecret in the namespace
+max_loops  = 1                     # per coxswain agent
+max_rounds = 2
+```
+
+The template `.aw/loops/<name>.yaml` is a Loop manifest with `{{.Goal}}`, `{{.Ref}}`, `{{.Name}}` and the like. `aw init` writes a default one for agent, verify and policy settings. aw sets the fields in D-B3 and checks they survive rendering.
+
+## Safety
+
+- **Pushing:** aw pushes only `aw/<agent>/T-n-base` refs, and only for dispatched tasks. It never pushes the integration branch or any branch it didn't create. The push goes to the remote the human named in `[coxswain] git_remote`.
+- **Creating and approving:** aw creates Loops but never approves them (phase A, Principle 2). It deletes nothing.
+- **Untrusted content:** Loop goals, reasons and judge summaries are cluster content. They're rendered into mail through `oneLine` or as body text, never as commands.
+
+## Acceptance criteria
+
+1. With `cox-builder-1` (runtime coxswain) in the team, `aw who` lists it with no pane, and `aw prompt cox-builder-1` says it can't be prompted.
+2. Assigning T-1 to it: one watcher pass pushes `aw/cox-builder-1/T-1-base` at main's head and applies one Loop with the D-B3 fields. T-1 is `in-progress`. A second pass applies nothing.
+3. A second task assigned while the first Loop is active waits (max_loops).
+4. A fake cluster reporting the Loop `Delivered=True` on branch `aw/cox-builder-1/<loop>`: aw fetches it, the reviewer gets a `review-request` for T-1 naming the branch, and `aw review checkout T-1` works.
+5. `changes-requested` from the reviewer: the next pass applies a Loop whose ref is the delivered branch and whose goal contains the review points. Round 3 blocks the task instead.
+6. A Loop `Failed`: T-1 is `blocked` and the orchestrator is mailed the reason.
+7. An opt-in E2E (`AW_E2E_COX=1`) against kind-coxswain dispatches a task to the in-cluster gitea sample repo. Approving it in `:loops` leads to a review request.

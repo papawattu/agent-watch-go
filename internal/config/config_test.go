@@ -272,3 +272,29 @@ func TestUISettings(t *testing.T) {
 		}
 	}
 }
+
+// C1 (cycle 21, D95)
+func TestCoxswainSettings(t *testing.T) {
+	if c := parse(t, "[team]\norchestrator = 1\n"); c.Coxswain != nil {
+		t.Fatal("no section: off")
+	}
+	c := parse(t, "[team]\norchestrator = 1\n[coxswain]\ncontext = \"kind-coxswain\"\nnamespaces = [\"samples\"]\n")
+	x := c.Coxswain
+	if x == nil || x.Context != "kind-coxswain" || strings.Join(x.Namespaces, ",") != "samples" || x.Poll.D != 15*time.Second ||
+		x.Kubectl != "kubectl" || x.Cox != "kubectl-cox" || strings.Join(x.Alert, ",") != "approval,failed,paused,suspicious" ||
+		x.MaxLoops != 1 || x.MaxRounds != 2 {
+		t.Fatalf("defaults: %+v", x)
+	}
+	c = parse(t, "[team]\norchestrator = 1\n[coxswain]\ncontext = \"k\"\nalert = [\"approval\"]\npoll = \"1m\"\n")
+	if strings.Join(c.Coxswain.Alert, ",") != "approval" || c.Coxswain.Poll.D != time.Minute {
+		t.Fatalf("set: %+v", c.Coxswain)
+	}
+	for bad, mention := range map[string]string{
+		"[coxswain]\nnamespaces = [\"x\"]\n":             "context",
+		"[coxswain]\ncontext = \"k\"\nalert = [\"x\"]\n": "x",
+	} {
+		if _, err := Parse([]byte("[team]\norchestrator = 1\n"+bad), personas(t)); err == nil || !strings.Contains(err.Error(), mention) {
+			t.Errorf("%q: want an error naming %q, got %v", bad, mention, err)
+		}
+	}
+}

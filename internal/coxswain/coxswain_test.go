@@ -1,0 +1,138 @@
+package coxswain
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func fixture(t *testing.T, name string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func byName(ls []Loop) map[string]Loop {
+	m := map[string]Loop{}
+	for _, l := range ls {
+		m[l.Name] = l
+	}
+	return m
+}
+
+// X1: the real cluster's output, and the states it doesn't have yet.
+func TestDecode(t *testing.T) {
+	ls, err := Decode(fixture(t, "loops.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ls) != 8 {
+		t.Fatalf("%d loops", len(ls))
+	}
+	m := byName(ls)
+	c := m["i284a-clone"]
+	if c.Namespace != "i284a-kind" || c.Phase != "Succeeded" || c.Tokens != 24403 || !strings.Contains(c.Goal, "") ||
+		!c.Active.Equal(time.Date(2026, 11, 30, 22, 38, 46, 0, time.UTC)) || c.Created.IsZero() {
+		t.Fatalf("i284a-clone: %+v", c)
+	}
+	if f := m["f48b-mount"]; f.Phase != "Failed" || f.FailedReason != "SandboxFailed" {
+		t.Fatalf("f48b-mount: %+v", f)
+	}
+	if g := m["loop-fix-failing-test"]; !strings.HasPrefix(g.Goal, "Fix Round in round.go") || g.Repo == "" {
+		t.Fatalf("goal/repo: %+v", g)
+	}
+	if s := m["loop-fix-failing-test"]; s.FailedReason != "" || s.Delivered || s.Suspicious {
+		t.Fatalf("a succeeded loop with conditions False isn't failed, delivered or suspicious: %+v", s)
+	}
+
+	ls, err = Decode(fixture(t, "states.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = byName(ls)
+	if a := m["awaiting"]; a.Phase != "AwaitingApproval" || a.PlanAttempt != 2 || a.Rejection != "too broad" || a.Waiting() != "approval" {
+		t.Fatalf("awaiting: %+v (waiting %q)", a, a.Waiting())
+	}
+	if p := m["paused"]; p.PausedFrom != "Implementing" || p.PausedReason != "BudgetExceeded" || p.Waiting() != "blocked: token budget" || p.PhaseLabel() != "Paused←Implementing" {
+		t.Fatalf("paused: %+v (%q, %q)", p, p.Waiting(), p.PhaseLabel())
+	}
+	if d := m["delivered"]; !d.Delivered || d.Branch != "aw/cox-builder-1/delivered" || d.PR != "http://gitea/pr/7" ||
+		d.Cost != "0.42" || d.Judge != "looks right" || d.Tokens != 1200 || d.Labels["agent-watch/task"] != "T-9" {
+		t.Fatalf("delivered: %+v", d)
+	}
+	if s := m["suspicious"]; !s.Suspicious || s.Namespace != "other" {
+		t.Fatalf("suspicious: %+v", s)
+	}
+	if f := m["fresh"]; f.Phase != "Pending" || f.Iteration != 0 {
+		t.Fatalf("no status: %+v", f)
+	}
+	if ls, _ := Decode([]byte(`{"items":[{"metadata":{"name":"new"},"status":{}}]}`)); len(ls) != 1 || ls[0].Phase != "Pending" {
+		t.Fatalf("an empty status is Pending: %+v", ls)
+	}
+	if _, err := Decode([]byte("not json")); err == nil {
+		t.Fatal("junk is an error")
+	}
+}
+
+type fakeRun struct {
+	calls [][]string
+	out   map[string][]byte
+	err   error
+}
+
+func (f *fakeRun) Run(argv []string) ([]byte, error) {
+	f.calls = append(f.calls, argv)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.out[strings.Join(argv, " ")], nil
+}
+
+// X2 (D94)
+func TestList(t *testing.T) {
+	raw, _ := os.ReadFile("testdata/states.json")
+	f := &fakeRun{out: map[string][]byte{
+		"kubectl --context kc get loops.coxswain.wattu.com -n samples -o json": raw,
+		"kubectl --context kc get loops.coxswain.wattu.com -n other -o json":   []byte(`{"items":[]}`),
+	}}
+	c := &Client{Context: "kc", Namespaces: []string{"samples", "other"}, KubectlBin: "kubectl", CoxBin: "kubectl-cox", Run: f}
+	ls, err := c.List()
+	if err != nil || len(ls) != 5 || len(f.calls) != 2 {
+		t.Fatalf("list: %d loops, %v, calls %q", len(ls), err, f.calls)
+	}
+	f.calls = nil
+	c.Namespaces, c.Selector = nil, "team=aw"
+	c.List()
+	if got := strings.Join(f.calls[0], " "); got != "kubectl --context kc get loops.coxswain.wattu.com -A -l team=aw -o json" {
+		t.Fatalf("all namespaces: %s", got)
+	}
+	f.err = errors.New(`error: context "kc" does not exist`)
+	if _, err := c.List(); err == nil || !strings.Contains(err.Error(), "kc") {
+		t.Fatalf("runner error: %v", err)
+	}
+	f.err, f.calls = nil, nil
+	c.Namespaces = []string{"samples"}
+	c.Cox("samples", "approve", "awaiting")
+	if got := strings.Join(f.calls[0], " "); got != "kubectl-cox --context kc -n samples approve awaiting" {
+		t.Fatalf("cox argv: %s", got)
+	}
+}
+
+// X3
+func TestValidName(t *testing.T) {
+	for _, bad := range []string{"", "-rf", "a;b", "A", "a b", strings.Repeat("a", 64), "1abc", "abc-"} {
+		if ValidName(bad) == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	for _, good := range []string{"f70-fork", "a", "cox-builder-1-t-1-1"} {
+		if err := ValidName(good); err != nil {
+			t.Errorf("%q: %v", good, err)
+		}
+	}
+}
