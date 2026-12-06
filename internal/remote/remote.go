@@ -87,6 +87,18 @@ func (d *Dispatcher) Pass(loops []coxswain.Loop) Result {
 		switch {
 		case t.State == task.InProgress && has && l.Delivered:
 			kind, err = "review-request", d.delivered(*a, t, l)
+		case t.State == task.InProgress && has && l.Phase == "Failed" && unblocked(t):
+			if active[a.Name] >= x.MaxLoops {
+				continue
+			}
+			name := strings.ToLower(fmt.Sprintf("%s-%s-%d", a.Name, t.ID, round(l.Name)+1)) // D122
+			if _, err := d.Tasks.Retry(a.Name, t.ID, func(t *task.Task) error { return d.dispatch(*a, t, name) }); err != nil {
+				res.Problems[t.ID] = err.Error()
+				continue
+			}
+			active[a.Name]++
+			res.Dispatched = append(res.Dispatched, t.ID+" "+name)
+			continue
 		case t.State == task.InProgress && has && l.Phase == "Failed":
 			kind, err = "blocked", d.failed(*a, t, l)
 		case t.State == task.ChangesRequested && has && finished(l.Phase) && rounds[key]-1 >= x.MaxRounds:
@@ -110,6 +122,12 @@ func (d *Dispatcher) Pass(loops []coxswain.Loop) Result {
 		res.Moved = append(res.Moved, t.ID+" "+kind)
 	}
 	return res
+}
+
+// unblocked reports whether the human's unblock is the task's latest event: for a task whose
+// Loop failed, that asks for another round (D122).
+func unblocked(t *task.Task) bool {
+	return len(t.History) > 0 && t.History[len(t.History)-1].Note == "unblock"
 }
 
 // round is the n of a Loop named <agent>-<task>-<n> (0 if it has none).

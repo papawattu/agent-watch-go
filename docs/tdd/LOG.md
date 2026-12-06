@@ -2633,3 +2633,23 @@ Spec D-B3. Target: the homelab cluster (context `default`, namespace `aw-coxswai
   - Other questions use their own wording with "…" in place of "?".
 - **The test:** TestActionInProgress went red on "Killing builder-1…". It checks the line is still there an hour later, so it isn't a timed flash, and that it's gone once the result arrives.
 - **Mutants:** show, clear and set are all caught.
+
+---
+
+## Cycle 27: retrying a remote task whose Loop failed (D122)
+
+The gap: when a remote task's Loop fails, D118 blocks the task. When the human unblocks it, the task returns to in-progress, and the next pass sees the same failed Loop and blocks it again. A Loop that failed for infrastructure reasons (T-18: `VerifyInfraFailed` after the verify canary step overran its Job deadline) could never be re-run from aw, and `kubectl cox retry` only takes `SandboxFailed`.
+
+- **D122 Unblocking means "run it again".** The trigger: a remote agent's task is in-progress, its current Loop is Failed, and its last history event is `unblock`.
+  - The next pass dispatches a new round, `<agent>-<task>-<n+1>`, from a fresh base at main's head. A failed round delivered nothing to build on.
+  - It goes through `Board.Retry` (new): only from in-progress; it runs the hook under the lock, and records `retry`, staying in-progress.
+  - max_loops applies as for any dispatch.
+  - If the new round fails too, D118 blocks the task again.
+
+### Plan
+- **E4:** a failed round 1 leaves T-1 blocked. The human unblocks it, and one Pass dispatches `cox-builder-1-t-1-2`, pushing a base. A second Pass with round 2 active does nothing. Round 2 failing blocks T-1 again, and the orchestrator gets a second `blocked` mail.
+
+### Results
+- **Red:** E4 was red on its retry assertion: the pass blocked T-1 again.
+- **Fix:** `Board.Retry` was added, plus a remote case ahead of D118: in-progress, current Loop Failed, last event `unblock`.
+- **Mutation checks:** retry, lastevent and record were caught. maxloops survived at first, because nothing else was running. E4 now has another of the agent's Loops active on the first retry pass, and the retry has to wait; maxloops is now caught.

@@ -534,6 +534,21 @@ func (b *Board) apply(t *Task, by, kind, note string) error {
 	return nil
 }
 
+// Retry starts an in-progress task's work over (a remote agent's failed Loop, D122): hook runs
+// under the lock, and on success a retry event is recorded; the task stays in-progress.
+func (b *Board) Retry(by, id string, hook func(*Task) error) (*Task, error) {
+	return b.update(id, func(t *Task) error {
+		if t.State != InProgress {
+			return fmt.Errorf("can't retry a task that is %s (only %s)", t.State, InProgress)
+		}
+		if err := hook(t); err != nil {
+			return err
+		}
+		b.record(t, by, InProgress, "retry")
+		return nil
+	}, nil)
+}
+
 // SetBranch records the branch a task's work is on, without moving it (a remote agent's
 // branch is known only once coxswain delivers it, D116).
 func (b *Board) SetBranch(by, id, branch string) error {

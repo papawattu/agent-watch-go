@@ -429,3 +429,41 @@ func TestChangesRequestedForks(t *testing.T) {
 		t.Fatalf("blocked mail: %+v", ms)
 	}
 }
+
+// E4 (D122): unblocking a task whose Loop failed runs a new round.
+func TestUnblockRetries(t *testing.T) {
+	f := setup(t, true)
+	f.task("Add a flag", "", "cox-builder-1")
+	f.d.Pass(nil)
+	l1 := active("cox-builder-1-t-1-1", "cox-builder-1", "T-1", "Failed")
+	l1.FailedReason = "VerifyInfraFailed"
+	f.d.Pass([]coxswain.Loop{l1})
+	if s := f.state("T-1").State; s != task.Blocked {
+		t.Fatalf("after failing: %s", s)
+	}
+	if _, err := f.d.Tasks.Unblock(task.Human, "T-1"); err != nil {
+		t.Fatal(err)
+	}
+	busy := active("cox-builder-1-t-9-1", "cox-builder-1", "T-9", "Implementing")
+	if res := f.d.Pass([]coxswain.Loop{l1, busy}); len(res.Dispatched)+len(res.Moved) != 0 || f.state("T-1").State != task.InProgress {
+		t.Fatalf("a retry waits for max_loops: %+v %s", res, f.state("T-1").State)
+	}
+	res := f.d.Pass([]coxswain.Loop{l1})
+	if strings.Join(res.Dispatched, ",") != "T-1 cox-builder-1-t-1-2" || len(res.Moved) != 0 || f.state("T-1").State != task.InProgress {
+		t.Fatalf("retry: %+v %s", res, f.state("T-1").State)
+	}
+	if dig(f.manifest("cox-builder-1-t-1-2"), "spec", "workspace", "ref") != "aw/cox-builder-1/T-1-base" {
+		t.Fatal("round 2 doesn't start from a base")
+	}
+	l2 := active("cox-builder-1-t-1-2", "cox-builder-1", "T-1", "Implementing")
+	if res := f.d.Pass([]coxswain.Loop{l1, l2}); len(res.Dispatched)+len(res.Moved) != 0 {
+		t.Fatalf("while round 2 runs: %+v", res)
+	}
+	l2.Phase = "Failed"
+	if res := f.d.Pass([]coxswain.Loop{l1, l2}); strings.Join(res.Moved, ",") != "T-1 blocked" {
+		t.Fatalf("round 2 failed: %+v", res)
+	}
+	if n := len(f.inbox("orchestrator", "blocked")); n != 2 {
+		t.Fatalf("blocked mails: %d", n)
+	}
+}
