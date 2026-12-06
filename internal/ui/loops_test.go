@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -151,4 +152,24 @@ func TestLoopsOffAndFooter(t *testing.T) {
 	if v := h2.view(); !strings.Contains(v, "coxswain: unreachable") {
 		t.Fatalf("unreachable footer:\n%s", v)
 	}
+}
+
+// l follows the Loop's phase: the agent's logs while it plans or implements, verify's while
+// it verifies, deliver's once it has succeeded; a pod that's gone says why (D120).
+func TestLoopLogsFollowPhase(t *testing.T) {
+	h := newWith(t, loopsFixture(t), 170, 30)
+	h.cmd("lo")
+	for key, comp := range map[string]string{"samples/awaiting": "agent", "other/suspicious": "verify", "samples/delivered": "deliver"} {
+		h.selectRow(key)
+		h.keys("l")
+		ns, name, _ := strings.Cut(key, "/")
+		if got, want := h.last("loop"), "loop "+ns+" "+name+" logs --component "+comp+" --tail 500"; got != want {
+			t.Errorf("%s: %q, want %q", key, got, want)
+		}
+		h.key(tea.KeyEsc)
+	}
+	h.f.actErr = errors.New(`error from server (NotFound): pods "x-sandbox" not found in namespace "samples"`)
+	h.selectRow("samples/awaiting")
+	h.keys("l")
+	h.has("agent pod is gone", "AwaitingApproval")
 }

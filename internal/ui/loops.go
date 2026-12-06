@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -35,6 +36,34 @@ func newLoopText(l coxswain.Loop, verb string, extra ...string) *textView {
 		load: func(a *App, _ int) (string, error) {
 			return a.b.Loop(l.Namespace, l.Name, append([]string{verb}, extra...)...)
 		}}
+}
+
+// logComponent is the part of a Loop with live logs in its phase (D120).
+func logComponent(l coxswain.Loop) string {
+	switch l.Phase {
+	case "Verifying":
+		return "verify"
+	case "Succeeded":
+		return "deliver"
+	}
+	return "agent"
+}
+
+// loopLogs shows the logs of the component running now; a pod that's gone (coxswain removes
+// the sandbox between phases) is explained rather than shown as a kubectl error.
+func loopLogs(a *App, _ *tableView, r row) tea.Cmd {
+	l := r.data.(coxswain.Loop)
+	comp := logComponent(l)
+	v := newLoopText(l, "logs", "--component", comp, "--tail", "500")
+	load := v.load
+	v.load = func(a *App, n int) (string, error) {
+		out, err := load(a, n)
+		if err != nil && strings.Contains(err.Error(), "NotFound") {
+			return "", fmt.Errorf("the %s pod is gone: the Loop is %s, and coxswain removes a component's pod when its step ends (%s)", comp, l.PhaseLabel(), strings.Join(strings.Fields(err.Error()), " "))
+		}
+		return out, err
+	}
+	return a.push(v)
 }
 
 func loopRead(verb string, extra ...string) func(a *App, _ *tableView, r row) tea.Cmd {
@@ -111,7 +140,7 @@ func init() {
 			{hint{"enter", "Describe"}, loopRead("describe")},
 			{hint{"d", "Describe"}, loopRead("describe")},
 			{hint{"h", "History"}, loopRead("history")},
-			{hint{"l", "Logs"}, loopRead("logs", "--component", "agent", "--tail", "500")},
+			{hint{"l", "Logs"}, loopLogs},
 			{hint{"v", "Plan"}, loopRead("plan")},
 			{hint{"D", "Plan diff"}, loopRead("diff")},
 			{hint{"a", "Approve"}, loopAct("approve", "Approve the plan of %s?", func(l coxswain.Loop) string {
