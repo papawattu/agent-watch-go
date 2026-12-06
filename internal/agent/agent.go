@@ -201,6 +201,9 @@ func (m *Manager) Spawn(name string) error {
 	if !ok {
 		return fmt.Errorf("no agent %q in config", name)
 	}
+	if a.Remote() {
+		return fmt.Errorf("%s %w", name, ErrRemote)
+	}
 	session := tmux.SessionName(name)
 	if m.Tmux.HasSession(session) {
 		dead, err := m.isDead(session)
@@ -461,6 +464,9 @@ func (m *Manager) Up() ([]string, error) {
 	started := []string{}
 	var errs []error
 	for _, a := range m.Config.Agents {
+		if a.Remote() {
+			continue // D106: a remote agent's work is its Loops
+		}
 		err := m.Spawn(a.Name)
 		switch {
 		case errors.Is(err, ErrRunning):
@@ -506,6 +512,11 @@ func (m *Manager) Status() ([]Status, error) {
 	out := []Status{}
 	for _, a := range m.Config.Agents {
 		st := Status{Agent: a.Name, Persona: a.Persona.Name, State: Stopped}
+		if a.Remote() {
+			st.State = Remote
+			out = append(out, st)
+			continue
+		}
 		if s, ok := bySession[tmux.SessionName(a.Name)]; ok {
 			st.State, st.ExitStatus, st.Activity = Running, s.ExitStatus, s.Activity
 			if s.Dead {
@@ -737,11 +748,21 @@ func (m *Manager) EnsureWatcher(cmd string) (bool, error) {
 }
 
 // StopWatcher kills the watcher session if there is one, reporting whether it did.
+// ErrRemote: the agent runs on coxswain and has no session (D106).
+var ErrRemote = errors.New("runs on coxswain: it has no session")
+
+// Remote is the state of an agent that runs on coxswain.
+const Remote State = "remote"
+
 // Restart stops the agent's session if it has one and starts it again. The watcher is never
 // touched, so a TUI in the watcher's session survives.
 func (m *Manager) Restart(name string) error {
-	if _, ok := m.Config.Agent(name); !ok {
+	a, ok := m.Config.Agent(name)
+	if !ok {
 		return fmt.Errorf("no agent %q in config", name)
+	}
+	if a.Remote() {
+		return fmt.Errorf("%s %w", name, ErrRemote)
 	}
 	if m.Tmux.HasSession(tmux.SessionName(name)) {
 		if err := m.Stop(name); err != nil {

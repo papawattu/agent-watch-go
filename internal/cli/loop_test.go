@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -156,5 +157,74 @@ func TestWatchLoops(t *testing.T) {
 	e.clk = e.clk.Add(time.Minute)
 	if out := e.run("", "watch", "--once"); !strings.Contains(out, "coxswain unreachable: coxswain (kc): connection refused") {
 		t.Fatalf("outage: %s", out)
+	}
+}
+
+// remoteEnv is coxEnv plus a remote builder; its loop "delivered" is labelled for it.
+func remoteEnv(t *testing.T) *env {
+	e := coxEnv(t)
+	cfg := filepath.Join(e.root, ".aw", "aw.toml")
+	os.WriteFile(cfg, []byte("[team]\norchestrator = 1\narchitect = 1\n"+
+		"[[agent]]\nname = \"cox-builder-1\"\npersona = \"builder\"\nruntime = \"coxswain\"\n"+
+		"[coxswain]\ncontext = \"kc\"\nnamespaces = [\"samples\"]\nrepo = \"http://gitea/x.git\"\ngit_remote = \"cox\"\n"), 0o644)
+	key := "kubectl --context kc get loops.coxswain.wattu.com -n samples -o json"
+	e.cluster[key] = bytes.Replace(e.cluster[key], []byte(`"agent-watch/task": "T-9"`), []byte(`"agent-watch/task": "T-9", "agent-watch/agent": "cox-builder-1"`), 1)
+	return e
+}
+
+// R4 (cycle 24, D106-D108)
+func TestRemoteAgentCLI(t *testing.T) {
+	e := remoteEnv(t)
+	e.run("", "up", "--no-watch")
+	out := e.run("", "who")
+	if !regexp.MustCompile(`cox-builder-1\s+builder\s+remote\s+idle\s+coxswain`).MatchString(out) {
+		t.Fatalf("who:\n%s", out)
+	}
+	key := "kubectl --context kc get loops.coxswain.wattu.com -n samples -o json"
+	e.cluster[key] = bytes.Replace(e.cluster[key], []byte(`"phase": "Succeeded"`), []byte(`"phase": "Implementing"`), 1)
+	if out := e.run("", "who"); !regexp.MustCompile(`cox-builder-1\s+builder\s+remote\s+busy`).MatchString(out) {
+		t.Fatalf("who while its loop works:\n%s", out)
+	}
+	for _, args := range [][]string{{"prompt", "cox-builder-1", "hi"}, {"peek", "cox-builder-1"}, {"attach", "cox-builder-1"}} {
+		e.fails("", "runs on coxswain", args...)
+	}
+	if len(e.execd) != 0 {
+		t.Fatalf("attach exec'd %q", e.execd)
+	}
+	out = e.run("", "restart")
+	if strings.Contains(out, "cox-builder-1") || !strings.Contains(out, "restarted:") {
+		t.Fatalf("restart all: %s", out)
+	}
+	e.fails("", "runs on coxswain", "restart", "cox-builder-1")
+}
+
+// R4b: the TUI shows the remote agent with its Loop status, and refuses its pane.
+func TestTUIBackendRemote(t *testing.T) {
+	e := remoteEnv(t)
+	b, err := newTUIBackend(e.deps("", &bytes.Buffer{}, &bytes.Buffer{}, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := b.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, a := range s.Agents {
+		if a.Name == "cox-builder-1" {
+			found = true
+			if a.State != "remote" || a.Status != "idle" || a.Runtime != "coxswain" {
+				t.Fatalf("row: %+v", a)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no row for the remote agent")
+	}
+	if _, err := b.Capture("cox-builder-1", 10); err == nil || !strings.Contains(err.Error(), "runs on coxswain") {
+		t.Fatalf("capture: %v", err)
+	}
+	if _, err := b.Attach("cox-builder-1"); err == nil {
+		t.Fatal("attach")
 	}
 }

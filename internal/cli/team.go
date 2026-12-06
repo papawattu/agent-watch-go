@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"agent-watch/internal/agent"
+	"agent-watch/internal/coxswain"
 	"agent-watch/internal/mail"
 	"agent-watch/internal/tmux"
 	"agent-watch/internal/watch"
@@ -110,7 +111,9 @@ func restartCmd(d Deps) *cobra.Command {
 			names := args
 			if len(names) == 0 {
 				for _, a := range p.Config.Agents {
-					names = append(names, a.Name)
+					if !a.Remote() { // D106: a remote agent has nothing to restart
+						names = append(names, a.Name)
+					}
 				}
 			}
 			for _, n := range names { // check every name before touching anything
@@ -209,11 +212,17 @@ func whoCmd(d Deps) *cobra.Command {
 				return err
 			}
 			now := d.Now()
+			remote := remoteStatuses(d, p)
 			rows := []whoRow{}
 			for _, s := range sts {
 				unread, _ := p.Store.List(s.Agent, true)
 				r := whoRow{Name: s.Agent, Persona: s.Persona, State: string(s.State),
 					Status: dash(p.Manager.HookStatus(s.Agent)), ExitStatus: s.ExitStatus, Unread: len(unread)}
+				if s.State == agent.Remote { // D108
+					r.Status, r.Runtime = remote(s.Agent), "coxswain"
+					rows = append(rows, r)
+					continue
+				}
 				if s.State != agent.Orphan {
 					// A stopped agent with no usable harness shows "none"; aw up gives the reasons.
 					r.Runtime = "none"
@@ -303,12 +312,32 @@ func attachCmd(d Deps) *cobra.Command {
 // attachArgv is the command that attaches a terminal to an agent's session. aw attach and the
 // TUI's s key share it (D22).
 func attachArgv(d Deps, p *project, name string) ([]string, error) {
-	if _, ok := p.Config.Agent(name); !ok {
-		return nil, fmt.Errorf("no agent %q in config", name)
+	if err := hasPane(p, name); err != nil {
+		return nil, err
 	}
 	argv := []string{"tmux", "-L", p.Socket, "attach-session", "-t", "=" + tmux.SessionName(name)}
 	if d.Getenv("TMUX") != "" {
 		argv = append([]string{"env", "-u", "TMUX"}, argv...) // nested attach to our private server
 	}
 	return argv, nil
+}
+
+// remoteStatuses lists Loops once and gives each remote agent's status from them (D108):
+// "?" when the cluster can't be reached.
+func remoteStatuses(d Deps, p *project) func(agent string) string {
+	var loops []coxswain.Loop
+	var err error = errors.New("off")
+	listed := false
+	return func(name string) string {
+		if !listed {
+			listed = true
+			if cx, cerr := d.cox(p); cerr == nil {
+				loops, err = cx.List()
+			}
+		}
+		if err != nil {
+			return "?"
+		}
+		return coxswain.AgentStatus(loops, name)
+	}
 }

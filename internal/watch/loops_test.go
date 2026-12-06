@@ -181,3 +181,22 @@ func TestLoopPoll(t *testing.T) {
 		t.Fatalf("listed %d times after it", c.lists)
 	}
 }
+
+// R5 (cycle 24, D106): the watcher leaves remote agents alone.
+func TestWatcherSkipsRemote(t *testing.T) {
+	fx := setup(t, "[team]\norchestrator = 1\n[[agent]]\nname = \"cox-builder-1\"\npersona = \"builder\"\nruntime = \"coxswain\"\n"+
+		"[coxswain]\ncontext = \"kc\"\nrepo = \"http://gitea/x.git\"\ngit_remote = \"cox\"\n")
+	fx.spawn("orchestrator")
+	fx.mail("orchestrator", "cox-builder-1", "hello")
+	fx.ready("orchestrator")
+	fx.clk.t = fx.clk.t.Add(10 * time.Minute)
+	r := fx.tick()
+	if len(fx.sent("cox-builder-1")) != 0 || r.Nudged["cox-builder-1"] != 0 || r.Kicked["cox-builder-1"] != "" {
+		t.Fatalf("the remote agent was touched: %+v sent %q", r, fx.sent("cox-builder-1"))
+	}
+	for _, a := range r.Orphans {
+		if a == "cox-builder-1" {
+			t.Fatal("remote reported as an orphan")
+		}
+	}
+}

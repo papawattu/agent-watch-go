@@ -188,3 +188,34 @@ func oneLine(s string) string {
 	}
 	return s
 }
+
+// AgentLabel labels the Loops aw creates for a remote agent.
+const AgentLabel = "agent-watch/agent"
+
+// AgentStatus is a remote agent's status from the Loops labelled for it (D108): busy while any
+// works, else waiting while any waits on the human, else error if its newest one failed, else idle.
+func AgentStatus(loops []Loop, agent string) string {
+	var newest *Loop
+	waiting := false
+	for i, l := range loops {
+		if l.Labels[AgentLabel] != agent {
+			continue
+		}
+		switch l.Phase {
+		case "Pending", "Planning", "Implementing", "Verifying", "CleaningUp":
+			return "busy"
+		case "AwaitingApproval", "Paused":
+			waiting = true
+		}
+		if newest == nil || l.Created.After(newest.Created) {
+			newest = &loops[i]
+		}
+	}
+	switch {
+	case waiting:
+		return "waiting"
+	case newest != nil && newest.Phase == "Failed":
+		return "error"
+	}
+	return "idle"
+}

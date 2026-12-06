@@ -12,8 +12,8 @@ import (
 
 // runningSession returns the tmux session of a configured, running agent.
 func runningSession(p *project, name string) (string, error) {
-	if _, ok := p.Config.Agent(name); !ok {
-		return "", fmt.Errorf("no agent %q in config", name)
+	if err := hasPane(p, name); err != nil {
+		return "", err
 	}
 	sts, err := p.Manager.Status()
 	if err != nil {
@@ -25,6 +25,18 @@ func runningSession(p *project, name string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("agent %s is not running (start it with `aw up %s`)", name, name)
+}
+
+// hasPane refuses an unknown agent, and a remote one, which has no pane (D107).
+func hasPane(p *project, name string) error {
+	a, ok := p.Config.Agent(name)
+	if !ok {
+		return fmt.Errorf("no agent %q in config", name)
+	}
+	if a.Remote() {
+		return fmt.Errorf("%s runs on coxswain: it has no pane (its work is a Loop: aw loop list)", name)
+	}
+	return nil
 }
 
 func promptCmd(d Deps) *cobra.Command {

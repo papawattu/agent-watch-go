@@ -126,6 +126,14 @@ func (b *tuiBackend) Load() (ui.Snapshot, error) {
 			}
 		}
 	}
+	for i := range s.Agents { // D108: a remote agent's status comes from its Loops
+		if a := &s.Agents[i]; a.State == string(agent.Remote) {
+			a.Runtime, a.Model, a.Status = "coxswain", "", "?"
+			if s.Coxswain != "" && s.LoopsErr == "" {
+				a.Status = coxswain.AgentStatus(s.Loops, a.Name)
+			}
+		}
+	}
 	return s, nil
 }
 

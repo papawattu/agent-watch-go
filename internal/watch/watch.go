@@ -231,6 +231,9 @@ func (w *Watcher) Tick() (Report, error) {
 			r.Orphans = append(r.Orphans, s.Agent)
 			continue
 		}
+		if s.State == agent.Remote {
+			continue // D106: a remote agent has no session to supervise or nudge
+		}
 		as := st.Agents[s.Agent]
 		if as == nil {
 			as = &agentState{}

@@ -2453,3 +2453,63 @@ Spec §A5.
 ### Mutation spot-checks
 - **Caught:** the first-pass silence, outage-once, and recording before the kind filter.
 - **`forget` was missed at first:** no test deleted a Loop. W2 now deletes one, then recreates it under the same name, and the recreated Loop alerts again.
+
+---
+
+## Cycle 24: coxswain phase B, part 1: remote team members exist
+
+Spec: `docs/specs/coxswain-remote-agents.md` D-B1. Dispatch (D-B3) and events (D-B4, D-B5) come in the next cycles.
+
+### Decisions made while planning
+- **D105 Config:**
+  - `[[agent]]` gains `runtime = "coxswain"` (the only agent-level runtime for now) and `template`, which defaults to the persona's name.
+  - A coxswain agent needs `[coxswain]` with `repo` and `git_remote`. Any other runtime value is an error.
+  - `config.Agent.Remote()`.
+- **D106 The manager and the watcher:**
+  - `Up` skips coxswain agents. `Spawn` on one returns `ErrRemote` ("runs on coxswain: it has no session").
+  - `Status` gives `State: remote`.
+  - The watcher skips `remote` agents entirely: no kickoff, nudges, supervision or work nudges.
+  - `aw restart` with no names skips them. Naming one is an error.
+- **D107 No pane:** `aw prompt`, `aw peek`, `aw attach` and the TUI's pane, prompt and attach refuse a coxswain agent with "<name> runs on coxswain: it has no pane (its work is a Loop: aw loop list)".
+- **D108 Status from Loops:** `coxswain.AgentStatus(loops, agent)` uses the Loops labelled `agent-watch/agent=<agent>`:
+  - `busy`: any Loop in Pending, Planning, Implementing, Verifying or CleaningUp;
+  - else `waiting`: any in AwaitingApproval or Paused;
+  - else `error`: the newest one Failed;
+  - else `idle`.
+
+  `aw who` and `:agents` show it, with RUNTIME `coxswain`. An unreachable cluster shows `?`.
+
+### Plan
+- **R1 config:**
+  - `runtime = "coxswain"` parses, with Remote and the default template.
+  - Without `[coxswain]` it's an error naming `[coxswain]`; with `[coxswain]` but no repo, an error naming `repo`.
+  - `runtime = "codex"` is an error.
+- **R2 manager:** `Up` creates no session for `cox-builder-1`, and `Spawn` returns ErrRemote. `Status` shows `remote`, and the local agents are unaffected (rule 37).
+- **R3 `AgentStatus`:** each case, including that only Loops labelled for this agent count (rule 37).
+- **R4 CLI:**
+  - `aw who` shows `cox-builder-1  builder  remote  busy  coxswain`.
+  - prompt, peek and attach refuse with "runs on coxswain".
+  - `aw restart` with no names restarts the local agents and not the remote one; `aw restart cox-builder-1` fails.
+- **R5 watcher:** with unread mail for `cox-builder-1`, a tick nudges nothing and kicks off nothing.
+
+### Red
+- **R1 and R3:** red on assertions (R1 on "unknown keys: agent.runtime").
+- **R2:** red on its assertion: `Up` tried to start the remote builder.
+- **R4:** its first run failed in the fixture, because the default team needs git (rule 23). With a main-only team it was red on `aw up` starting the remote agent.
+- **R4b (the TUI backend):** red on its assertion.
+- **R5 was green from the start:** a remote agent counted as stopped, and the watcher ignores stopped agents. It stays as a guard.
+
+### Green
+- **Config:** `config.Agent.Runtime`/`Template`/`Remote()` and the validation.
+- **Manager:** `Spawn`, `Restart` and `Up` skip or refuse remote agents (ErrRemote). `Status` reports them as `remote`.
+- **Watcher:** skips `remote`.
+- **CLI:**
+  - `hasPane` is shared by prompt, peek, attach and the TUI's pane and prompt.
+  - `aw restart` with no names skips remote agents.
+  - `aw who` uses `remoteStatuses`, which lists once per command.
+  - The TUI backend sets remote rows' status from the cached Loops, or `?` when the cluster can't be reached. That fix-up has to run after the agent rows are built: its first placement ran before them and changed nothing.
+- **`coxswain.AgentStatus`** and `AgentLabel`.
+
+### Mutation spot-checks
+- **Caught:** up-skip, the label filter, newest-first, and restart-skip.
+- **`watch-skip` survives, and the mutant is equivalent:** without the skip, a `remote` agent matches no watcher state case, so nothing is done to it. The skip stays as an explicit guard for when the watcher gains new per-agent work.

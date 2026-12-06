@@ -64,7 +64,13 @@ type Agent struct {
 	Cwd     string
 	Model   string // effective model: agent override, else persona default
 	Cmd     string // optional override of the runtime command
+	// Runtime "coxswain" makes a remote team member: no session, each task is a Loop (D105).
+	Runtime  string
+	Template string // .aw/loops/<template>.yaml; default the persona's name
 }
+
+// Remote reports whether the agent runs on coxswain rather than in tmux.
+func (a Agent) Remote() bool { return a.Runtime == "coxswain" }
 
 // UI is [ui] in aw.toml: how aw tui looks and starts (D86).
 type UI struct {
@@ -105,11 +111,13 @@ type Config struct {
 }
 
 type agentSpec struct {
-	Name    string `toml:"name"`
-	Persona string `toml:"persona"`
-	Cwd     string `toml:"cwd"`
-	Model   string `toml:"model"`
-	Cmd     string `toml:"cmd"`
+	Name     string `toml:"name"`
+	Persona  string `toml:"persona"`
+	Cwd      string `toml:"cwd"`
+	Model    string `toml:"model"`
+	Cmd      string `toml:"cmd"`
+	Runtime  string `toml:"runtime"`
+	Template string `toml:"template"`
 }
 
 type file struct {
@@ -256,6 +264,23 @@ func Parse(data []byte, personas map[string]*persona.Persona) (*Config, error) {
 			a.Model = s.Model
 		}
 		a.Cmd = s.Cmd
+		switch s.Runtime {
+		case "":
+		case "coxswain": // D105
+			x := f.Coxswain
+			if x == nil {
+				return nil, fmt.Errorf("agent %s: runtime coxswain needs a [coxswain] section", s.Name)
+			}
+			if x.Repo == "" || x.GitRemote == "" {
+				return nil, fmt.Errorf("agent %s: runtime coxswain needs [coxswain] repo and git_remote", s.Name)
+			}
+			a.Runtime, a.Template = s.Runtime, s.Template
+			if a.Template == "" {
+				a.Template = a.Persona.Name
+			}
+		default:
+			return nil, fmt.Errorf("agent %s: runtime %q: the only agent-level runtime is \"coxswain\" (set harnesses in the persona)", s.Name, s.Runtime)
+		}
 	}
 
 	c := &Config{Settings: f.Settings, Prices: f.Prices, UI: f.UI, Coxswain: f.Coxswain}

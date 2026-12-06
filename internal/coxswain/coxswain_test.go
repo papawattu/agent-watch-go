@@ -136,3 +136,27 @@ func TestValidName(t *testing.T) {
 		}
 	}
 }
+
+// R3 (cycle 24, D108)
+func TestAgentStatus(t *testing.T) {
+	at := func(h int) time.Time { return time.Date(2026, 12, 6, h, 0, 0, 0, time.UTC) }
+	mine := map[string]string{"agent-watch/agent": "cox-1"}
+	other := map[string]string{"agent-watch/agent": "cox-2"}
+	for name, c := range map[string]struct {
+		loops []Loop
+		want  string
+	}{
+		"none":         {nil, "idle"},
+		"done":         {[]Loop{{Phase: "Succeeded", Labels: mine, Created: at(1)}}, "idle"},
+		"working":      {[]Loop{{Phase: "Succeeded", Labels: mine}, {Phase: "Implementing", Labels: mine}}, "busy"},
+		"approval":     {[]Loop{{Phase: "AwaitingApproval", Labels: mine}}, "waiting"},
+		"busy beats":   {[]Loop{{Phase: "Paused", Labels: mine}, {Phase: "Verifying", Labels: mine}}, "busy"},
+		"failed last":  {[]Loop{{Phase: "Succeeded", Labels: mine, Created: at(1)}, {Phase: "Failed", Labels: mine, Created: at(2)}}, "error"},
+		"failed first": {[]Loop{{Phase: "Failed", Labels: mine, Created: at(1)}, {Phase: "Succeeded", Labels: mine, Created: at(2)}}, "idle"},
+		"not mine":     {[]Loop{{Phase: "Implementing", Labels: other}, {Phase: "Failed", Labels: nil}}, "idle"},
+	} {
+		if got := AgentStatus(c.loops, "cox-1"); got != c.want {
+			t.Errorf("%s: %s, want %s", name, got, c.want)
+		}
+	}
+}

@@ -298,3 +298,25 @@ func TestCoxswainSettings(t *testing.T) {
 		}
 	}
 }
+
+// R1 (cycle 24, D105)
+func TestRemoteAgent(t *testing.T) {
+	cox := "[coxswain]\ncontext = \"kc\"\nrepo = \"http://gitea/x.git\"\ngit_remote = \"cox\"\n"
+	c := parse(t, "[team]\norchestrator = 1\n[[agent]]\nname = \"cox-builder-1\"\npersona = \"builder\"\nruntime = \"coxswain\"\n"+cox)
+	a, ok := c.Agent("cox-builder-1")
+	if !ok || !a.Remote() || a.Template != "builder" || a.Runtime != "coxswain" {
+		t.Fatalf("agent: %+v", a)
+	}
+	if o, _ := c.Agent("orchestrator"); o.Remote() {
+		t.Fatal("a local agent is remote")
+	}
+	for doc, mention := range map[string]string{
+		"[[agent]]\nname = \"c\"\npersona = \"builder\"\nruntime = \"coxswain\"\n":                                                   "[coxswain]",
+		"[[agent]]\nname = \"c\"\npersona = \"builder\"\nruntime = \"coxswain\"\n[coxswain]\ncontext = \"kc\"\ngit_remote = \"o\"\n": "repo",
+		"[[agent]]\nname = \"c\"\npersona = \"builder\"\nruntime = \"codex\"\n":                                                      "codex",
+	} {
+		if _, err := Parse([]byte("[team]\norchestrator = 1\n"+doc), personas(t)); err == nil || !strings.Contains(err.Error(), mention) {
+			t.Errorf("%q: want an error naming %q, got %v", doc, mention, err)
+		}
+	}
+}

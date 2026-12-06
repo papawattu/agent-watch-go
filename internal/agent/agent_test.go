@@ -570,3 +570,32 @@ func TestSpawnPiSessionDir(t *testing.T) {
 		t.Fatalf("sessions: %+v %v", recs, err)
 	}
 }
+
+const remoteTeam = mainOnlyTeam + "[[agent]]\nname = \"cox-builder-1\"\npersona = \"builder\"\nruntime = \"coxswain\"\n" +
+	"[coxswain]\ncontext = \"kc\"\nrepo = \"http://gitea/x.git\"\ngit_remote = \"cox\"\n"
+
+// R2 (cycle 24, D106)
+func TestRemoteAgentHasNoSession(t *testing.T) {
+	m, f := setup(t, remoteTeam)
+	started, err := m.Up()
+	if err != nil || strings.Join(started, ",") != "architect,orchestrator" || f.HasSession("aw-cox-builder-1") {
+		t.Fatalf("Up: %v %v (sessions %v)", started, err, f.Sessions)
+	}
+	if err := m.Spawn("cox-builder-1"); !errors.Is(err, ErrRemote) {
+		t.Fatalf("Spawn: %v", err)
+	}
+	if err := m.Restart("cox-builder-1"); !errors.Is(err, ErrRemote) {
+		t.Fatalf("Restart: %v", err)
+	}
+	ss, err := m.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]State{}
+	for _, s := range ss {
+		got[s.Agent] = s.State
+	}
+	if got["cox-builder-1"] != Remote || got["architect"] != Running || got["orchestrator"] != Running {
+		t.Fatalf("status: %v", got)
+	}
+}
