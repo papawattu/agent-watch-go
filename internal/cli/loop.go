@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 	"text/tabwriter"
@@ -154,6 +155,15 @@ func loopCmd(d Deps) *cobra.Command {
 		},
 	}
 	c.AddCommand(list)
+	c.AddCommand(&cobra.Command{
+		Use:   "template",
+		Short: "Print a starter Loop template for a remote agent (save it as .aw/loops/<persona>.yaml)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			_, err := io.WriteString(cmd.OutOrStdout(), loopStarter)
+			return err
+		},
+	})
 	// Reading: anyone (Q4).
 	for _, r := range []struct{ use, cox, short string }{
 		{"show", "describe", "Describe a Loop"},
@@ -247,3 +257,21 @@ func ago(now, t time.Time) string {
 	}
 	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }
+
+// loopStarter is what aw loop template prints (D112). aw sets the Loop's name, labels, goal,
+// workspace, delivery and approval itself, so a template holds only the rest.
+const loopStarter = `# A Loop template for a remote agent: aw fills in metadata, spec.goal, spec.workspace,
+# spec.delivery and spec.approval (Manual) when it dispatches a task. A task body's
+# ` + "```checks" + ` block (one command a line) replaces verify.acceptanceChecks.
+spec:
+  agent:
+    # harness: claude-code   # an adapter the operator lists; empty = the reference runner
+    model: qwen3.8-27b
+    modelEndpoint: 192.168.1.20:8000
+    endpointSecretRef: aw-model
+  verify:
+    preset: go
+    acceptanceChecks:
+      - go build ./...
+      - go test ./...
+`

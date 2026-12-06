@@ -219,3 +219,9 @@ func AgentStatus(loops []Loop, agent string) string {
 	}
 	return "idle"
 }
+
+// Create runs kubectl create -f <path> in a namespace: the one way aw writes a Loop (it never
+// edits or deletes one).
+func (c *Client) Create(ns, path string) ([]byte, error) {
+	return c.Run.Run([]string{c.KubectlBin, "--context", c.Context, "-n", ns, "create", "-f", path})
+}

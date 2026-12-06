@@ -271,8 +271,8 @@ func Parse(data []byte, personas map[string]*persona.Persona) (*Config, error) {
 			if x == nil {
 				return nil, fmt.Errorf("agent %s: runtime coxswain needs a [coxswain] section", s.Name)
 			}
-			if x.Repo == "" || x.GitRemote == "" {
-				return nil, fmt.Errorf("agent %s: runtime coxswain needs [coxswain] repo and git_remote", s.Name)
+			if x.Repo == "" || x.GitRemote == "" || len(x.Namespaces) == 0 {
+				return nil, fmt.Errorf("agent %s: runtime coxswain needs [coxswain] repo, git_remote and namespaces (its Loops go in the first)", s.Name)
 			}
 			a.Runtime, a.Template = s.Runtime, s.Template
 			if a.Template == "" {

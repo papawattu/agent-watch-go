@@ -10,6 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"agent-watch/internal/coxswain"
+	"agent-watch/internal/remote"
 	"agent-watch/internal/runtime"
 	"agent-watch/internal/usage"
 	"agent-watch/internal/watch"
@@ -43,6 +45,13 @@ func (p *project) watcher(d Deps) *watch.Watcher {
 	}
 	if cx, err := d.cox(p); err == nil { // D101
 		w.Loops, w.LoopAlerts, w.LoopPoll = cx.List, p.Config.Coxswain.Alert, p.Config.Coxswain.Poll.D
+		if p.hasRemote() {
+			disp := &remote.Dispatcher{Config: p.Config, Root: p.Root, Home: p.Home, Project: p.Config.Settings.Project, Tasks: p.Tasks, Client: cx}
+			w.Remote = func(ls []coxswain.Loop) ([]string, map[string]string) {
+				r := disp.Pass(ls)
+				return r.Dispatched, r.Problems
+			}
+		}
 	}
 	return w
 }
@@ -77,6 +86,13 @@ func watcherCommand(d Deps) string {
 func printReport(w io.Writer, r watch.Report) {
 	for _, e := range r.LoopEvents {
 		fmt.Fprintf(w, "mailed human: %s\n", e)
+	}
+	for _, x := range r.Dispatched {
+		id, loop, _ := strings.Cut(x, " ")
+		fmt.Fprintf(w, "dispatched %s to %s\n", id, loop)
+	}
+	for _, id := range sortedKeys(r.NotDispatched) {
+		fmt.Fprintf(w, "not dispatched %s: %s\n", id, r.NotDispatched[id])
 	}
 	if r.LoopsDown != "" {
 		fmt.Fprintf(w, "coxswain unreachable: %s\n", r.LoopsDown)
@@ -174,4 +190,14 @@ func watchCmd(d Deps) *cobra.Command {
 	c.Flags().BoolVar(&once, "once", false, "run one pass and exit")
 	c.Flags().DurationVar(&interval, "interval", 2*time.Second, "time between passes")
 	return c
+}
+
+// hasRemote reports whether any agent runs on coxswain.
+func (p *project) hasRemote() bool {
+	for _, a := range p.Config.Agents {
+		if a.Remote() {
+			return true
+		}
+	}
+	return false
 }

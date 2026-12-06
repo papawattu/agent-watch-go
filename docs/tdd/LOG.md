@@ -2513,3 +2513,53 @@ Spec: `docs/specs/coxswain-remote-agents.md` D-B1. Dispatch (D-B3) and events (D
 ### Mutation spot-checks
 - **Caught:** up-skip, the label filter, newest-first, and restart-skip.
 - **`watch-skip` survives, and the mutant is equivalent:** without the skip, a `remote` agent matches no watcher state case, so nothing is done to it. The skip stays as an explicit guard for when the watcher gains new per-agent work.
+
+---
+
+## Cycle 25: coxswain phase B, part 2: dispatching tasks to remote agents
+
+Spec D-B3. Target: the homelab cluster (context `default`, namespace `aw-coxswain`, secrets `aw-model` and `git-cred`, repo papawattu/coxswain), set up 2026-12-06.
+
+### Decisions made while planning
+- **D109 `internal/remote.Dispatcher`:** `Pass(loops)` runs on each watcher Loop poll, given the Loops just listed.
+  - **Which tasks:** for each remote agent, its tasks in `assigned` are dispatched in ID order, while it has fewer than `max_loops` active Loops (labelled for it, not Succeeded or Failed).
+- **D110 Dispatching a task** is `Board.Start(agent, id, hook)`; the hook does the work, so if any step fails the task stays `assigned`:
+  1. The base is the integration branch's head in the main checkout. aw force-pushes it to `refs/heads/aw/<agent>/<T-n>-base` on `git_remote`. aw owns that ref.
+  2. The manifest is the template `.aw/loops/<template>.yaml` (a partial Loop: agent, verify, loop and policy settings), with aw's fields set on top. A template can't override them:
+     - `metadata`: name `<agent>-<t-n>-<round>`, the namespace (the first of `namespaces`), and labels `agent-watch/project`, `agent-watch/task` and `agent-watch/agent`;
+     - `spec.goal`: "T-n: title", then the body with any ```` ```checks ```` block removed;
+     - `spec.workspace`: repo, ref = the base branch, gitCredentialSecret = `git_secret`;
+     - `spec.delivery`: mode PullRequest, baseBranch = the integration branch, branchPrefix `aw/<agent>/`;
+     - `spec.approval.mode`: Manual (Q3: the human approves every plan);
+     - `spec.verify.acceptanceChecks`: the lines of the ```` ```checks ```` block, if there is one.
+  3. The manifest is written to `.aw/state/loops/<name>.json` and created with `kubectl --context C -n NS create -f <file>`. aw creates Loops; it never edits or deletes them.
+  4. `task.Branch` is the delivery branch, `aw/<agent>/<loop-name>`.
+- **D111 Problems** are keyed `<task>: <message>` (no template, a push failure, a create failure). The watcher mails the human once per key.
+- **D112 Guarding the other paths:**
+  - `aw loop template` prints a starter template.
+  - `aw task start` on a remote agent's task refuses: "the watcher starts cox-builder-1's tasks".
+  - `[coxswain] namespaces` must be set when there's a remote agent.
+
+### Plan (real git with a bare repo as the remote; a fake cluster)
+- **D1:** one Pass creates the base ref at main's head on the remote, and one Loop file with every D110 field and the template's agent settings kept. The `kubectl create` argv is exact. T-1 is in-progress, started by cox-builder-1, on branch `aw/cox-builder-1/cox-builder-1-t-1-1`.
+- **D2:** a second Pass, with that Loop now listed as Planning, creates nothing. T-2, assigned too, waits while T-1's Loop is active, and is dispatched once that Loop is Succeeded.
+- **D3 (rule 37):** a local builder's assigned task, and cox-builder-1's in-progress task, are left alone.
+- **D4:** with no template, the problem names `.aw/loops/builder.yaml` and `aw loop template`, nothing is pushed or created, and T-1 stays assigned. A failed `kubectl create` also leaves T-1 assigned, with the problem reported.
+- **D5:** a template with `approval.mode: Auto`, `delivery.mode: None` and its own goal still gets Manual, PullRequest and the task's goal.
+- **C1:** `aw watch --once` dispatches through the fake cluster and prints `dispatched T-1`. `aw loop template` prints a starter. `aw task start` on a remote task is refused.
+
+### Results
+- **Red, all on assertions:** D1–D5 against a stub `Pass`; the watcher's mail-once test; and C1, where `aw task start` was accepted.
+- **Two test-harness bugs fixed on the way:**
+  - The fake runner looked for `create` at argv[3]; it is argv[5], after `-n ns`.
+  - A side-branch commit used `git add .`, which committed `.aw` onto it, so checking main back out deleted the template.
+- **Mutation checks (13).** The first run left 4 survivors and 2 runs that didn't apply. Each was fixed with a test:
+  - assigned-only, round and force are now caught by TestDispatchNextRound: an in-progress task is left alone; round 2 gets `-2`; a stale base ref is overwritten.
+  - remote-only: a local builder's task now has to produce no problem either, which catches it.
+  - branch and refuse were rewritten so they apply; both are caught.
+  - All 13 are now caught.
+- **Checked against the real Loop CRD** on the homelab cluster:
+  - The starter template said `engine`, which isn't a field. It is `harness`, and it's now a comment, since empty means the reference runner.
+  - `modelEndpoint` is `host:port`, as coxswain's samples use.
+  - A dispatcher-shaped Loop passed `kubectl create --dry-run=server` in `aw-coxswain`.
+- **D113 config:** `[coxswain] namespaces` is required once there is a remote agent (D112). Three older fixtures gained `namespaces`; a config case asserts the new message.

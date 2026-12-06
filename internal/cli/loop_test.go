@@ -228,3 +228,46 @@ func TestTUIBackendRemote(t *testing.T) {
 		t.Fatal("attach")
 	}
 }
+
+// C1 (cycle 25): aw watch dispatches a remote agent's task; aw task start refuses it.
+func TestWatchDispatches(t *testing.T) {
+	e := gitProject(t)
+	bare := t.TempDir()
+	e.git(bare, "init", "-q", "--bare")
+	e.git(e.root, "remote", "add", "cox", bare)
+	cfg := filepath.Join(e.root, ".aw", "aw.toml")
+	os.WriteFile(cfg, []byte("[team]\norchestrator = 1\nreviewer = 1\n"+
+		"[[agent]]\nname = \"cox-builder-1\"\npersona = \"builder\"\nruntime = \"coxswain\"\n"+
+		"[coxswain]\ncontext = \"kc\"\nnamespaces = [\"aw-cox\"]\nrepo = \"https://github.com/o/r.git\"\ngit_remote = \"cox\"\ngit_secret = \"git-cred\"\n"), 0o644)
+	e.cluster = map[string][]byte{"kubectl --context kc get loops.coxswain.wattu.com -n aw-cox -o json": []byte(`{"items":[]}`)}
+	e.run("", "task", "new", "-s", "Remote work")
+	e.run("", "task", "assign", "T-1", "cox-builder-1", "--reviewer", "reviewer")
+	e.fails("", "the watcher starts", "task", "start", "T-1")
+	out := e.run("", "watch", "--once")
+	if !strings.Contains(out, "not dispatched T-1") {
+		t.Fatalf("no template: %s", out)
+	}
+	tmpl := e.run("", "loop", "template")
+	if !strings.Contains(tmpl, "endpointSecretRef") || !strings.Contains(tmpl, "acceptanceChecks") {
+		t.Fatalf("template:\n%s", tmpl)
+	}
+	os.MkdirAll(filepath.Join(e.root, ".aw", "loops"), 0o755)
+	os.WriteFile(filepath.Join(e.root, ".aw", "loops", "builder.yaml"), []byte(tmpl), 0o644)
+	e.clk = e.clk.Add(time.Minute)
+	out = e.run("", "watch", "--once")
+	if !strings.Contains(out, "dispatched T-1 to cox-builder-1-t-1-1") {
+		t.Fatalf("dispatch: %s", out)
+	}
+	if s := taskState(t, e, "T-1"); s != "in-progress" {
+		t.Fatalf("T-1 %s", s)
+	}
+	var created bool
+	for _, a := range e.ran {
+		if strings.Contains(strings.Join(a, " "), "-n aw-cox create -f") {
+			created = true
+		}
+	}
+	if !created {
+		t.Fatalf("no kubectl create in %q", e.ran)
+	}
+}

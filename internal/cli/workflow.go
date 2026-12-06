@@ -34,6 +34,9 @@ func (p *project) worktree(name string) (string, error) {
 // branchHook creates or switches to the task's branch in its owner's worktree (D14).
 // It runs under the task lock, so a git failure means the task doesn't start.
 func (p *project) branchHook(t *task.Task) error {
+	if a, ok := p.Config.Agent(t.Owner); ok && a.Remote() { // D112
+		return fmt.Errorf("the watcher starts %s's tasks: it dispatches them to coxswain as Loops", t.Owner)
+	}
 	dir, err := p.worktree(t.Owner)
 	if err != nil || dir == "" {
 		return err

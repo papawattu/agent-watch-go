@@ -185,7 +185,7 @@ func TestLoopPoll(t *testing.T) {
 // R5 (cycle 24, D106): the watcher leaves remote agents alone.
 func TestWatcherSkipsRemote(t *testing.T) {
 	fx := setup(t, "[team]\norchestrator = 1\n[[agent]]\nname = \"cox-builder-1\"\npersona = \"builder\"\nruntime = \"coxswain\"\n"+
-		"[coxswain]\ncontext = \"kc\"\nrepo = \"http://gitea/x.git\"\ngit_remote = \"cox\"\n")
+		"[coxswain]\ncontext = \"kc\"\nrepo = \"http://gitea/x.git\"\ngit_remote = \"cox\"\nnamespaces = [\"aw\"]\n")
 	fx.spawn("orchestrator")
 	fx.mail("orchestrator", "cox-builder-1", "hello")
 	fx.ready("orchestrator")
@@ -198,5 +198,33 @@ func TestWatcherSkipsRemote(t *testing.T) {
 		if a == "cox-builder-1" {
 			t.Fatal("remote reported as an orphan")
 		}
+	}
+}
+
+// D111: dispatch problems mail the human once each; dispatches are reported.
+func TestRemoteDispatchReport(t *testing.T) {
+	fx, _ := loopFixture(t)
+	problems := map[string]string{"T-1": "no Loop template .aw/loops/builder.yaml"}
+	var dispatched []string
+	fx.w.Remote = func([]coxswain.Loop) ([]string, map[string]string) { return dispatched, problems }
+	fx.tick()
+	if ms := human(fx, "T-1"); len(ms) != 1 || !strings.Contains(ms[0].Body, "no Loop template") {
+		t.Fatalf("problem mail: %+v", ms)
+	}
+	fx.clk.t = fx.clk.t.Add(time.Minute)
+	fx.tick()
+	if ms := human(fx, "T-1"); len(ms) != 1 {
+		t.Fatalf("mailed again: %d", len(ms))
+	}
+	problems, dispatched = map[string]string{}, []string{"T-1 cox-builder-1-t-1-1"}
+	fx.clk.t = fx.clk.t.Add(time.Minute)
+	if r := fx.tick(); strings.Join(r.Dispatched, ",") != "T-1 cox-builder-1-t-1-1" {
+		t.Fatalf("dispatched: %+v", r.Dispatched)
+	}
+	problems = map[string]string{"T-1": "no Loop template .aw/loops/builder.yaml"}
+	fx.clk.t = fx.clk.t.Add(time.Minute)
+	fx.tick()
+	if ms := human(fx, "T-1"); len(ms) != 2 {
+		t.Fatalf("a problem that went away and came back is new: %d", len(ms))
 	}
 }

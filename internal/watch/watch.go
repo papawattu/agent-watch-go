@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -71,6 +72,8 @@ type Watcher struct {
 	Loops      func() ([]coxswain.Loop, error)
 	LoopAlerts []string
 	LoopPoll   time.Duration
+	// Remote dispatches remote agents' tasks after each Loop poll (D109); nil = none.
+	Remote func(loops []coxswain.Loop) (dispatched []string, problems map[string]string)
 }
 
 // Alert is a stuck agent the watcher has told the human about (D53).
@@ -114,23 +117,25 @@ var (
 
 // Report says what one Tick did.
 type Report struct {
-	LoopEvents []string            // Loop events mailed this pass (D103)
-	LoopsDown  string              // a new coxswain outage, reported once (D103)
-	Synced     map[string]string   // qa worktrees moved (the commit) or newly skipped ("skipped: why") (D90)
-	Scheduled  []string            // crashed, restart scheduled
-	Restarted  []string            // restarted this pass
-	Failed     []string            // crashed too often, given up (reported once)
-	Orphans    []string            // aw-* sessions not in the config
-	Nudged     map[string]int      // agent -> number of messages in its nudge
-	Violations map[string][]string // agent -> files newly reported outside its writes globs
-	Kicked     map[string]string   // agent -> "start" or "restart": the first line of a session
-	Worked     map[string]string   // agent -> the task its work nudge named
-	Escalated  []string            // agent/T-n escalated after its reminders
-	Alerted    map[string]string   // agent -> stalled | waiting, mailed this pass
-	Stale      []string            // tasks reported stale this pass
-	Budget     string              // the day's budget mail, when sent this pass (D77)
-	Burning    []string            // agents reported burning this pass
-	WakeLogErr string              // writing the wake log failed (D75); typing went ahead
+	LoopEvents    []string            // Loop events mailed this pass (D103)
+	Dispatched    []string            // "T-n loop-name" per task dispatched to a remote agent (D109)
+	NotDispatched map[string]string   // remote agents' tasks that couldn't be dispatched, and why (D111)
+	LoopsDown     string              // a new coxswain outage, reported once (D103)
+	Synced        map[string]string   // qa worktrees moved (the commit) or newly skipped ("skipped: why") (D90)
+	Scheduled     []string            // crashed, restart scheduled
+	Restarted     []string            // restarted this pass
+	Failed        []string            // crashed too often, given up (reported once)
+	Orphans       []string            // aw-* sessions not in the config
+	Nudged        map[string]int      // agent -> number of messages in its nudge
+	Violations    map[string][]string // agent -> files newly reported outside its writes globs
+	Kicked        map[string]string   // agent -> "start" or "restart": the first line of a session
+	Worked        map[string]string   // agent -> the task its work nudge named
+	Escalated     []string            // agent/T-n escalated after its reminders
+	Alerted       map[string]string   // agent -> stalled | waiting, mailed this pass
+	Stale         []string            // tasks reported stale this pass
+	Budget        string              // the day's budget mail, when sent this pass (D77)
+	Burning       []string            // agents reported burning this pass
+	WakeLogErr    string              // writing the wake log failed (D75); typing went ahead
 }
 
 type agentState struct {
@@ -171,6 +176,8 @@ type state struct {
 	LoopsInit bool                `json:"loops_init,omitempty"`
 	LoopsDown string              `json:"loops_down,omitempty"`
 	LoopsAt   time.Time           `json:"loops_at,omitempty"`
+	// Dispatch problems already mailed, "T-n: message" (D111).
+	RemoteProblems []string `json:"remote_problems,omitempty"`
 }
 
 func or(d, def time.Duration) time.Duration {
@@ -1061,5 +1068,38 @@ func (w *Watcher) watchLoops(st *state, now time.Time, r *Report) error {
 		}
 	}
 	st.LoopsInit = true
+	return w.remote(st, ls, r)
+}
+
+// remote runs the dispatcher and mails the human each new problem once (D111).
+func (w *Watcher) remote(st *state, ls []coxswain.Loop, r *Report) error {
+	if w.Remote == nil {
+		return nil
+	}
+	dispatched, problems := w.Remote(ls)
+	r.Dispatched = append(r.Dispatched, dispatched...)
+	r.NotDispatched = problems
+	var now []string
+	for _, id := range slices.Sorted(maps.Keys(problems)) {
+		key := id + ": " + problems[id]
+		now = append(now, key)
+		if slices.Contains(st.RemoteProblems, key) {
+			continue
+		}
+		if _, err := w.Store.Send(&mail.Message{From: mail.Watcher, To: []string{mail.Human}, Kind: "status", Task: taskRef(id),
+			Subject: subjectLine(id+" not dispatched to coxswain", 60),
+			Body:    id + " couldn't be dispatched to its remote agent:\n\n" + problems[id] + "\n\nThe watcher tries again on every coxswain poll.\n"}); err != nil {
+			return fmt.Errorf("dispatch mail: %w", err)
+		}
+	}
+	st.RemoteProblems = now
 	return nil
+}
+
+// taskRef is id if it names a task (problems may be about something else, such as "tasks").
+func taskRef(id string) string {
+	if strings.HasPrefix(id, "T-") || strings.HasPrefix(id, "B-") {
+		return id
+	}
+	return ""
 }

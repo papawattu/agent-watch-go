@@ -19,6 +19,8 @@ aw tui                # k9s-style UI: :agents :tasks :mail :inbox :threads :log 
                       #   skin: .aw/skin.yaml or ~/.config/aw/skin.yaml (status.busy: "#00ff00", ...)
 aw loop list          # coxswain Loops ([coxswain] context/namespaces in aw.toml); show/history/plan/diff/logs <loop>
 aw loop approve <loop> # human only, as are reject --reason, pause, resume, retry, redeliver
+aw loop template      # a starter .aw/loops/<persona>.yaml for remote agents (runtime = "coxswain"):
+                      # the watcher turns their assigned tasks into Loops (```checks block = acceptance checks)
 aw who                # agents, state, hook status, runtime/model/MCP/tools, unread mail
 aw attach builder-1   # watch or steer an agent (C-b d to detach)
 aw peek builder-1     # print the last lines of its screen

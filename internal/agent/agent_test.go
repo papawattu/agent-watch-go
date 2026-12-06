@@ -572,7 +572,7 @@ func TestSpawnPiSessionDir(t *testing.T) {
 }
 
 const remoteTeam = mainOnlyTeam + "[[agent]]\nname = \"cox-builder-1\"\npersona = \"builder\"\nruntime = \"coxswain\"\n" +
-	"[coxswain]\ncontext = \"kc\"\nrepo = \"http://gitea/x.git\"\ngit_remote = \"cox\"\n"
+	"[coxswain]\ncontext = \"kc\"\nrepo = \"http://gitea/x.git\"\ngit_remote = \"cox\"\nnamespaces = [\"aw\"]\n"
 
 // R2 (cycle 24, D106)
 func TestRemoteAgentHasNoSession(t *testing.T) {
