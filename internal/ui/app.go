@@ -105,7 +105,7 @@ type actionMsg struct {
 
 var globalKeys = []hint{
 	{":", "Command"}, {"/", "Filter"}, {"esc", "Back"}, {"?", "Help"},
-	{"j/k", "Down/Up"}, {"g/G", "Top/Bottom"}, {"ctrl+r", "Refresh"}, {"ctrl+c", "Quit"},
+	{"j/k", "Down/Up"}, {"g/G", "Top/Bottom"}, {"tab", "Agents/Loops"}, {"ctrl+r", "Refresh"}, {"ctrl+c", "Quit"},
 }
 
 func New(b Backend, o Options) *App {
@@ -341,6 +341,16 @@ func (a *App) keyMsg(k tea.KeyMsg) tea.Cmd {
 		return a.push(newHelp(a.top().crumb(), hs, globalKeys))
 	case "ctrl+r":
 		return a.load() // D45: now, not at the next tick
+	case "tab": // D125: toggle the agents and Loops views
+		if t, ok := a.top().(*tableView); ok {
+			switch t.res {
+			case agentsRes:
+				return a.run("loops")
+			case loopsRes:
+				return a.run("agents")
+			}
+		}
+		return nil
 	case "esc":
 		if t, ok := a.top().(*tableView); ok && t.filter != "" {
 			t.filter = ""

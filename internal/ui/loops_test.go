@@ -173,3 +173,39 @@ func TestLoopLogsFollowPhase(t *testing.T) {
 	h.keys("l")
 	h.has("agent pod is gone", "AwaitingApproval")
 }
+
+// D125: tab toggles between the agents and Loops views; elsewhere it does nothing.
+func TestTabTogglesAgentsLoops(t *testing.T) {
+	h := newWith(t, loopsFixture(t), 170, 30)
+	res := func() *resource {
+		v, ok := h.a.top().(*tableView)
+		if !ok {
+			t.Fatalf("top is %T", h.a.top())
+		}
+		return v.res
+	}
+	h.key(tea.KeyTab)
+	if res() != loopsRes || len(h.a.stack) != 1 {
+		t.Fatalf("tab from agents: %s, stack %d", res().name, len(h.a.stack))
+	}
+	h.has("Loops(")
+	h.key(tea.KeyTab)
+	if res() != agentsRes {
+		t.Fatalf("tab from loops: %s", res().name)
+	}
+	h.has("Agents(")
+
+	h.cmd("tasks")
+	h.key(tea.KeyTab)
+	if res() != tasksRes {
+		t.Fatalf("tab in tasks moved to %s", res().name)
+	}
+
+	// Without coxswain, tab from agents says why instead of switching.
+	h2 := newH(t, 160, 30)
+	h2.key(tea.KeyTab)
+	if v := h2.a.top().(*tableView); v.res != agentsRes {
+		t.Fatalf("tab with no coxswain: %s", v.res.name)
+	}
+	h2.has("coxswain is not configured")
+}

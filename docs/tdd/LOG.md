@@ -2677,3 +2677,13 @@ The gap: when a remote task's Loop fails, D118 blocks the task. When the human u
   - TestAttachDetachKey checks that `aw attach` execs exactly these args.
 - **A bug the real test caught.** My first try set the status line with `set-option -t =aw-qa`. tmux 3.5a answers "no such session" to that, so the whole attach would have failed; `=aw-qa:` is the right target. The `target` mutant restores the bug, and TestIntegrationDetachKey and TestE2ETUI catch it.
 - **Mutants:** target, watchercheck (outer detaches), nodetach and hint are all caught.
+
+## TUI (user request): tab toggles agents and Loops (D125)
+- **The request.** "use tab to toggle between the agents / loops".
+- **D125:** in normal mode, tab on the Agents table runs `:loops`, and tab on the Loops table runs `:agents`.
+  - Going through `run` means the same checks apply. Without `[coxswain]`, tab from agents flashes "coxswain is not configured" and stays put.
+  - The stack is reset, as with `:`.
+  - Tab elsewhere does nothing. In command mode, it still completes.
+  - The global help lists `tab Agents/Loops`.
+- **The test:** TestTabTogglesAgentsLoops went red on "tab from agents: Agents". It also checks tab back, tab in tasks, and tab with no coxswain.
+- **Mutants:** back, nocheck (switching without the coxswain check) and anyview are all caught.
