@@ -2653,3 +2653,11 @@ The gap: when a remote task's Loop fails, D118 blocks the task. When the human u
 - **Red:** E4 was red on its retry assertion: the pass blocked T-1 again.
 - **Fix:** `Board.Retry` was added, plus a remote case ahead of D118: in-progress, current Loop Failed, last event `unblock`.
 - **Mutation checks:** retry, lastevent and record were caught. maxloops survived at first, because nothing else was running. E4 now has another of the agent's Loops active on the first retry pass, and the retry has to wait; maxloops is now caught.
+
+---
+
+## TUI fix (user request): attach from the pane view (D123)
+- **The request.** "in the tui on pane view I should be able to jump into the tmux session with same shortcut key". `s` attached only from an Agents row. In an agent's pane it did nothing.
+- **D123:** `s` in a pane view attaches to that pane's agent. It uses the same `attach` as the Agents row, so a stopped or remote agent's error is flashed the same way. Detaching returns to the pane, and esc still goes back to the list. The pane's hints list `s Attach`. Other text views (describe, message, diff) ignore `s`.
+- **The test:** TestAttachFromPane opens the *second* agent's pane, so attaching the first row's agent would fail. It went red on "s in builder-2's pane: cmd=false". It also checks detach returns to the pane, that esc goes back, and that `s` in a describe view attaches nothing.
+- **Mutants:** attach (no command), panecheck (attach from any text view) and hint are all caught.

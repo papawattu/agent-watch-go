@@ -633,6 +633,41 @@ func TestAttach(t *testing.T) {
 	h.has("agent builder-1 is not running")
 }
 
+// D123: s in an agent's pane view attaches to that agent, as it does on the Agents row;
+// esc still goes back from the pane.
+func TestAttachFromPane(t *testing.T) {
+	h := newH(t, 100, 20)
+	h.keys("j") // the second row: the pane's agent, not the first row, is the one attached
+	h.key(tea.KeyEnter)
+	v, ok := h.a.top().(*textView)
+	if !ok || v.pane == "" {
+		t.Fatalf("enter didn't open a pane: %T", h.a.top())
+	}
+	_, cmd := h.a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	if cmd == nil || h.f.count("attach "+v.pane) != 1 {
+		t.Fatalf("s in %s's pane: cmd=%v calls=%v", v.pane, cmd != nil, h.f.calls)
+	}
+	h.send(attachedMsg{})
+	if h.a.top() != v {
+		t.Fatal("after detaching, the TUI should be back on the pane")
+	}
+	h.has("Attach")
+	h.key(tea.KeyEsc)
+	if _, ok := h.a.top().(*tableView); !ok {
+		t.Fatalf("esc from the pane: top is %T", h.a.top())
+	}
+
+	// A describe view has no agent to attach to.
+	h.keys("d")
+	before := len(h.f.calls)
+	h.keys("s")
+	for _, c := range h.f.calls[before:] {
+		if strings.HasPrefix(c, "attach") {
+			t.Fatalf("s in a describe view attached: %v", h.f.calls[before:])
+		}
+	}
+}
+
 // V14
 func TestRefreshErrorsAndFlashFade(t *testing.T) {
 	h := newH(t, 100, 20)
