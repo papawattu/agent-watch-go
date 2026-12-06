@@ -207,3 +207,48 @@ func TestIntegrationKill(t *testing.T) {
 		t.Fatal("session should be gone")
 	}
 }
+
+// D124: C-q detaches the agent's client, not the TUI's. The TUI runs in the watcher session on
+// the same server and runs the attach nested, as aw attach does (env -u TMUX). An outer client
+// on a second server stands in for the user's terminal: typing C-q into it reaches the watcher
+// session's client first.
+func TestIntegrationDetachKey(t *testing.T) {
+	c := realClient(t)
+	outer := New(c.Socket + "-outer")
+	t.Cleanup(func() { exec.Command("tmux", "-L", outer.Socket, "kill-server").Run() })
+	if err := c.NewSession("aw-qa", t.TempDir(), nil, "sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.NewSession(WatcherSession, t.TempDir(), nil, "bash --norc --noprofile"); err != nil {
+		t.Fatal(err)
+	}
+	if err := outer.NewSession("aw-outer", t.TempDir(), nil, "env -u TMUX tmux -L "+c.Socket+" attach -t ="+WatcherSession); err != nil {
+		t.Fatal(err)
+	}
+	clients := func() []string {
+		out, _ := exec.Command("tmux", "-L", c.Socket, "list-clients", "-F", "#{client_session}").Output()
+		return strings.Fields(string(out))
+	}
+	eventually(t, "the watcher's client", func() bool { return len(clients()) == 1 })
+
+	var quoted []string
+	for _, a := range AttachArgs(c.Socket, "qa") {
+		quoted = append(quoted, "'"+a+"'")
+	}
+	if err := c.SendText(WatcherSession, "env -u TMUX tmux "+strings.Join(quoted, " ")); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the nested attach", func() bool { return len(clients()) == 2 })
+	eventually(t, "the status hint", func() bool {
+		out, _ := outer.Capture("aw-outer", 50, false)
+		return strings.Contains(out, DetachKey+": back to aw")
+	})
+
+	if _, err := outer.run("send-keys", "-t", "aw-outer:", DetachKey); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the agent's client to detach", func() bool { return len(clients()) == 1 })
+	if got := clients(); got[0] != WatcherSession {
+		t.Fatalf("still attached: %v (the TUI's client should stay)", got)
+	}
+}

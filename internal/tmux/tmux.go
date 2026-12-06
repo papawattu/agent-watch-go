@@ -106,6 +106,22 @@ func (c *Client) NewSession(name, dir string, env map[string]string, cmd string)
 	return err
 }
 
+// DetachKey takes you back from an attached agent session (D124).
+const DetachKey = "C-q"
+
+// AttachArgs are the tmux arguments (after "tmux") that attach a terminal to agent's session on socket.
+// They bind DetachKey to detach and show it in the session's status line (D124). The TUI runs
+// in the watcher session on this same server, and its client sees keys first, so a client in
+// the watcher session passes the key on to the nested client instead of detaching itself.
+func AttachArgs(socket, agent string) []string {
+	s := "=" + SessionName(agent)
+	return []string{"-L", socket,
+		"bind-key", "-n", DetachKey, "if-shell", "-F", "#{==:#{client_session}," + WatcherSession + "}",
+		"send-keys " + DetachKey, "detach-client", ";",
+		"set-option", "-t", s + ":", "status-right", DetachKey + ": back to aw ", ";",
+		"attach-session", "-t", s}
+}
+
 // HasSession reports whether the session exists.
 func (c *Client) HasSession(name string) bool {
 	if checkSession(name) != nil {

@@ -2661,3 +2661,19 @@ The gap: when a remote task's Loop fails, D118 blocks the task. When the human u
 - **D123:** `s` in a pane view attaches to that pane's agent. It uses the same `attach` as the Agents row, so a stopped or remote agent's error is flashed the same way. Detaching returns to the pane, and esc still goes back to the list. The pane's hints list `s Attach`. Other text views (describe, message, diff) ignore `s`.
 - **The test:** TestAttachFromPane opens the *second* agent's pane, so attaching the first row's agent would fail. It went red on "s in builder-2's pane: cmd=false". It also checks detach returns to the pane, that esc goes back, and that `s` in a describe view attaches nothing.
 - **Mutants:** attach (no command), panecheck (attach from any text view) and hint are all caught.
+
+## TUI fix (user request): a key to come back from an attached agent (D124)
+- **The request.** "esc should get me back to previous view", after jumping into an agent's session with `s`.
+  - esc can't do it: Claude Code and pi use esc to interrupt the agent.
+  - The user chose C-q, which no agent uses. Before this, the only way back was tmux's `C-b d`.
+- **D124:** `tmux.AttachArgs` (used by `aw attach` and the TUI's `s`) adds two tmux commands ahead of `attach-session`:
+  - It binds C-q, with no prefix, to detach-client on aw's private server.
+  - It sets the session's status-right to "C-q: back to aw".
+- **The catch.** The TUI runs in `aw-watcher` on the *same* server, and its client gets keys first. A plain binding would detach the TUI's own client.
+  - So the binding is `if-shell -F '#{==:#{client_session},aw-watcher}' 'send-keys C-q' detach-client`. In the watcher session the key is passed on to the nested client, which then detaches.
+  - Doing the binding as part of the attach means servers that are already running get it too, with no restart.
+- **The tests:**
+  - TestIntegrationDetachKey uses real tmux. An outer server stands in for the user's terminal and is attached to `aw-watcher`, which runs the nested attach. Typing C-q into the outer server must leave only the watcher's client attached.
+  - TestAttachDetachKey checks that `aw attach` execs exactly these args.
+- **A bug the real test caught.** My first try set the status line with `set-option -t =aw-qa`. tmux 3.5a answers "no such session" to that, so the whole attach would have failed; `=aw-qa:` is the right target. The `target` mutant restores the bug, and TestIntegrationDetachKey and TestE2ETUI catch it.
+- **Mutants:** target, watchercheck (outer detaches), nodetach and hint are all caught.

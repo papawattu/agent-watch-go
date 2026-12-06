@@ -12,6 +12,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"agent-watch/internal/tmux"
 	"agent-watch/internal/tmux/tmuxtest"
 )
 
@@ -271,6 +272,17 @@ func TestAttach(t *testing.T) {
 		t.Fatalf("exec: %v", e.execd)
 	}
 	e.fails("", "ghost", "attach", "ghost")
+}
+
+// D124: aw attach runs tmux with tmux.AttachArgs, which bind C-q to come back
+// (TestIntegrationDetachKey checks them against real tmux).
+func TestAttachDetachKey(t *testing.T) {
+	e := initialised(t)
+	e.run("", "attach", "qa")
+	want := strings.Join(append([]string{"tmux"}, tmux.AttachArgs(e.execd[0][2], "qa")...), " ")
+	if got := strings.Join(e.execd[0], " "); got != want {
+		t.Fatalf("exec: %q\nwant %q", got, want)
+	}
 }
 
 func mainTeam(t *testing.T) *env {

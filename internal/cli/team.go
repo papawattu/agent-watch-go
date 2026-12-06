@@ -293,7 +293,7 @@ func statusCmd(d Deps) *cobra.Command {
 func attachCmd(d Deps) *cobra.Command {
 	return &cobra.Command{
 		Use:   "attach <agent>",
-		Short: "Attach your terminal to an agent's tmux session (detach with C-b d)",
+		Short: "Attach your terminal to an agent's tmux session (C-q to come back)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p, err := d.load()
@@ -315,7 +315,7 @@ func attachArgv(d Deps, p *project, name string) ([]string, error) {
 	if err := hasPane(p, name); err != nil {
 		return nil, err
 	}
-	argv := []string{"tmux", "-L", p.Socket, "attach-session", "-t", "=" + tmux.SessionName(name)}
+	argv := append([]string{"tmux"}, tmux.AttachArgs(p.Socket, name)...)
 	if d.Getenv("TMUX") != "" {
 		argv = append([]string{"env", "-u", "TMUX"}, argv...) // nested attach to our private server
 	}

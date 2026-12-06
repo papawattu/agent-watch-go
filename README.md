@@ -22,7 +22,7 @@ aw loop approve <loop> # human only, as are reject --reason, pause, resume, retr
 aw loop template      # a starter .aw/loops/<persona>.yaml for remote agents (runtime = "coxswain"):
                       # the watcher turns their assigned tasks into Loops (```checks block = acceptance checks)
 aw who                # agents, state, hook status, runtime/model/MCP/tools, unread mail
-aw attach builder-1   # watch or steer an agent (C-b d to detach)
+aw attach builder-1   # watch or steer an agent (C-q to come back)
 aw peek builder-1     # print the last lines of its screen
 aw prompt builder-1 "run the tests"   # type a line into its session
 aw mail send orchestrator -s "New feature" -m "..."   # you are 'human'
