@@ -326,3 +326,20 @@ func TestRemoteAgent(t *testing.T) {
 		}
 	}
 }
+
+// H4 (D131): context hand-off settings.
+func TestHandoffSettings(t *testing.T) {
+	c := parse(t, "")
+	if s := c.Settings; s.ContextHandoff == nil || *s.ContextHandoff != 80 || s.HandoffWait.D != 15*time.Minute || len(c.ContextWindows) != 0 {
+		t.Fatalf("defaults: %+v %v", s, c.ContextWindows)
+	}
+	c = parse(t, "[settings]\ncontext_handoff = 0\nhandoff_wait = \"5m\"\n[context_windows]\n\"vllm/qwen3.8-27b\" = 65536\n")
+	if s := c.Settings; *s.ContextHandoff != 0 || s.HandoffWait.D != 5*time.Minute || c.ContextWindows["vllm/qwen3.8-27b"] != 65536 {
+		t.Fatalf("set: %+v %v", s, c.ContextWindows)
+	}
+	for _, bad := range []string{"[settings]\ncontext_handoff = -1\n", "[settings]\ncontext_handoff = 100\n", "[context_windows]\nm = 0\n"} {
+		if _, err := Parse([]byte(bad), personas(t)); err == nil {
+			t.Errorf("want an error for %q", bad)
+		}
+	}
+}

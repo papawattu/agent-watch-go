@@ -49,6 +49,11 @@ aw usage             # tokens, cost, tool calls and errors per agent (--by model
                      #   (USD per million tokens) in aw.toml; aw ships none, so unpriced shows -.
                      #   [settings] daily_budget (USD) and burn_alert (tokens/min, for burn_for) make the
                      #   watcher mail you; nothing is ever paused
+                     #   context hand-off: at [settings] context_handoff % (default 80, 0 = off) of its
+                     #   context window, an idle local agent is asked to write a hand-off in its notes and
+                     #   stop; then it's restarted fresh and told to read it. Windows: pi's models.json,
+                     #   claude-code 200k (1M for a [1m] model), or [context_windows] "<model>" = tokens.
+                     #   No hand-off within handoff_wait (15m) mails you
 aw merge T-1         # devops: merge an approved task (conflicts go back to the builder)
 aw check             # files agents changed outside their persona's writes
 aw watch --once       # one watcher pass: restart crashed agents, start new sessions with a kickoff line,

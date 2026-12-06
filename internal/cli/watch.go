@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"agent-watch/internal/agent"
 	"agent-watch/internal/coxswain"
 	"agent-watch/internal/remote"
 	"agent-watch/internal/runtime"
@@ -43,6 +46,16 @@ func (p *project) watcher(d Deps) *watch.Watcher {
 		BurnAlert:    s.BurnAlert,
 		BurnFor:      s.BurnFor.D,
 	}
+	if s.ContextHandoff != nil && *s.ContextHandoff > 0 { // D131
+		w.ContextHandoff, w.HandoffWait = *s.ContextHandoff, s.HandoffWait.D
+		w.ContextWindow = func(name string) int64 {
+			e, err := p.Manager.Effective(name)
+			if err != nil {
+				return 0
+			}
+			return contextWindow(e, p.Config.ContextWindows, p.Manager.PiHome)
+		}
+	}
 	if cx, err := d.cox(p); err == nil { // D101
 		w.Loops, w.LoopAlerts, w.LoopPoll = cx.List, p.Config.Coxswain.Alert, p.Config.Coxswain.Poll.D
 		if p.hasRemote() {
@@ -61,7 +74,7 @@ func (p *project) watcher(d Deps) *watch.Watcher {
 // across ticks. It's nil when neither check is on, so the watcher reads no transcripts.
 func (p *project) usageFeed(d Deps) func() ([]usage.Turn, error) {
 	s := p.Config.Settings
-	if s.DailyBudget <= 0 && s.BurnAlert <= 0 {
+	if s.DailyBudget <= 0 && s.BurnAlert <= 0 && (s.ContextHandoff == nil || *s.ContextHandoff <= 0) {
 		return nil
 	}
 	r := &usage.Reader{Prices: p.Config.Prices}
@@ -170,12 +183,62 @@ func printReport(w io.Writer, r watch.Report) {
 	if r.Budget != "" {
 		fmt.Fprintf(w, "BUDGET %s (human notified)\n", r.Budget)
 	}
+	for _, a := range sortedKeys(r.Handoff) { // D131
+		switch v := r.Handoff[a]; {
+		case strings.HasPrefix(v, "asked "):
+			fmt.Fprintf(w, "context: asked %s for a hand-off (%s full)\n", a, strings.TrimPrefix(v, "asked "))
+		case v == "restarted":
+			fmt.Fprintf(w, "context: restarted %s with a fresh context\n", a)
+		case v == "late":
+			fmt.Fprintf(w, "context: %s hasn't written its hand-off (human notified)\n", a)
+		}
+	}
 	for _, a := range r.Burning {
 		fmt.Fprintf(w, "BURNING %s (human notified)\n", a)
 	}
 	if r.WakeLogErr != "" {
 		fmt.Fprintf(w, "wake log: %s\n", r.WakeLogErr)
 	}
+}
+
+// contextWindow is a model's context window in tokens, 0 = unknown (D131).
+func contextWindow(e agent.Effective, overrides map[string]int64, piHome string) int64 {
+	if n, ok := overrides[e.Model]; ok {
+		return n
+	}
+	switch e.Runtime {
+	case "claude-code":
+		if strings.HasSuffix(e.Model, "[1m]") {
+			return 1_000_000
+		}
+		return 200_000
+	case "pi": // provider/id, from the models.json pi itself reads
+		provider, id, ok := strings.Cut(e.Model, "/")
+		if !ok {
+			return 0
+		}
+		raw, err := os.ReadFile(filepath.Join(piHome, "models.json"))
+		if err != nil {
+			return 0
+		}
+		var mj struct {
+			Providers map[string]struct {
+				Models []struct {
+					ID            string `json:"id"`
+					ContextWindow int64  `json:"contextWindow"`
+				} `json:"models"`
+			} `json:"providers"`
+		}
+		if json.Unmarshal(raw, &mj) != nil {
+			return 0
+		}
+		for _, m := range mj.Providers[provider].Models {
+			if m.ID == id {
+				return m.ContextWindow
+			}
+		}
+	}
+	return 0
 }
 
 func sortedKeys(m map[string]string) []string {

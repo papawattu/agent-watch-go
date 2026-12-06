@@ -74,3 +74,14 @@ The data exists, but outside aw:
 - **Q3. Budgets:** alert only (proposed), or also pause the agent (stop nudging it) when the daily budget is exceeded?
 - **Q4. Transcripts:** may aw read the harness transcripts, read-only and only for sessions it started? Without that, aw can count only wake-ups, not tokens.
 - **Q5. Order:** build this before the lessons feature (proposed), and before or after the coxswain Loops view?
+
+## Context hand-off (D131)
+
+When a local agent's context passes `context_handoff` percent of its model's window, the watcher hands its work to a fresh session.
+
+- **Measuring:** the context in use is the token total of the agent's latest turn in its current session (input, cache reads and writes, and output). Turns from before the session's first line was sent don't count.
+- **The window** comes from `[context_windows]` in aw.toml (model → tokens) if set. Otherwise pi models use the `contextWindow` in pi's `models.json` (model `provider/id`), and claude-code models use 200,000 tokens, or 1,000,000 for a model ending in `[1m]`. With no known window, nothing happens.
+- **Asking:** the watcher asks once per session, only when the agent is idle and allowed a nudge. It types one line asking for a hand-off in the agent's notes (`$AW_HOME/notes/<agent>.md`, which the protocol already has agents keep): the task and its state, what's done, what's next, decisions and open questions. Then the agent stops. The line is logged as a `handoff` wake.
+- **Restarting:** once the notes have changed since the request, and the agent has reported idle after that change, the watcher restarts it. The new session gets the persona as its system prompt, as on any start. Its first line, instead of the usual restart line, says the context was full and points at the hand-off in the notes, then `aw task mine` and `aw mail inbox`.
+- **While waiting:** no mail or work nudges are typed, so the hand-off isn't interrupted. After `handoff_wait` (default 15m) the human is mailed once, and nudges go on. The restart still happens when the hand-off comes. A session restarted some other way drops the request.
+- **Settings:** `[settings] context_handoff = 80` (1–99, 0 = off) and `handoff_wait = "15m"`.

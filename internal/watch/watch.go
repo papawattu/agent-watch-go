@@ -65,6 +65,15 @@ type Watcher struct {
 	BurnAlert   int                          // tokens per minute per agent, 0 = off
 	BurnFor     time.Duration                // how long above BurnAlert before mailing; 0 = 5m
 
+	// D131: at ContextHandoff % of ContextWindow(agent) tokens, a local agent is asked for a
+	// hand-off in its notes, then restarted with a fresh context. 0 = off; a window of 0 = unknown.
+	ContextHandoff int
+	HandoffWait    time.Duration // before telling the human the hand-off hasn't come; 0 = 15m
+	ContextWindow  func(agent string) int64
+
+	turns    []usage.Turn // this pass's turns, read once for spend and the hand-off check
+	turnsErr error
+
 	// SyncQA fast-forwards qa worktrees (D90); nil = off.
 	SyncQA func() ([]agent.Sync, error)
 
@@ -140,6 +149,7 @@ type Report struct {
 	Stale           []string            // tasks reported stale this pass
 	Budget          string              // the day's budget mail, when sent this pass (D77)
 	Burning         []string            // agents reported burning this pass
+	Handoff         map[string]string   // agent -> "asked N%" | "restarted" | "late" this pass (D131)
 	WakeLogErr      string              // writing the wake log failed (D75); typing went ahead
 }
 
@@ -163,6 +173,13 @@ type agentState struct {
 	Work        map[string]*workRec `json:"work,omitempty"`       // "T-n@state" -> work nudges sent (D52)
 	BurnSince   time.Time           `json:"burn_since,omitempty"` // above burn_alert since (D77)
 	BurnMailed  bool                `json:"burn_mailed,omitempty"`
+
+	KickedAt     time.Time `json:"kicked_at,omitempty"`     // when the session in Kicked was first seen (D131)
+	HandoffAsked string    `json:"handoff_asked,omitempty"` // the session asked for a hand-off
+	HandoffAt    time.Time `json:"handoff_at,omitempty"`    // when it was asked
+	HandoffPct   int       `json:"handoff_pct,omitempty"`   // how full its context was
+	HandoffLate  bool      `json:"handoff_late,omitempty"`  // the human was told it hasn't come
+	HandedOff    int       `json:"handed_off,omitempty"`    // restarted for a hand-off at this %; its next session gets the hand-off line
 }
 
 type workRec struct {
@@ -216,7 +233,7 @@ func (w *Watcher) window() time.Duration {
 // Tick runs one supervision and nudge pass.
 func (w *Watcher) Tick() (Report, error) {
 	r := Report{Synced: map[string]string{}, Nudged: map[string]int{}, Violations: map[string][]string{}, Kicked: map[string]string{},
-		Worked: map[string]string{}, Alerted: map[string]string{}}
+		Worked: map[string]string{}, Alerted: map[string]string{}, Handoff: map[string]string{}}
 	st, err := w.load()
 	if err != nil {
 		return r, err
@@ -226,6 +243,10 @@ func (w *Watcher) Tick() (Report, error) {
 		return r, err
 	}
 	now := w.Now()
+	w.turns, w.turnsErr = nil, nil
+	if w.Usage != nil && (w.DailyBudget > 0 || w.BurnAlert > 0 || w.ContextHandoff > 0) {
+		w.turns, w.turnsErr = w.Usage()
+	}
 	if err := w.syncQA(st, &r); err != nil {
 		return r, err
 	}
@@ -299,7 +320,7 @@ func (w *Watcher) spend(st *state, now time.Time, r *Report) error {
 	if w.Usage == nil || (w.DailyBudget <= 0 && w.BurnAlert <= 0) {
 		return nil
 	}
-	turns, err := w.Usage()
+	turns, err := w.turns, w.turnsErr
 	if err != nil {
 		return fmt.Errorf("usage: %w", err)
 	}
@@ -523,9 +544,12 @@ func (w *Watcher) keep(name string, as *agentState, tasks []*task.Task, now time
 		line, kind := sess.Kickoff, "start"
 		if as.Kicked != "" {
 			line, kind = sess.Restart, "restart"
+			if line != "" && as.HandedOff > 0 { // D131: restarted for a hand-off
+				line = w.handoffLine(name, as.HandedOff)
+			}
 		}
 		if line == "" { // kickoff: "" in the persona: nothing to send, so nothing to wait for
-			as.Kicked = sess.ID
+			as.Kicked, as.KickedAt, as.HandedOff = sess.ID, now, 0
 		} else {
 			if !w.mayNudge(name) {
 				return nil // no mail or work nudge before the session's first line
@@ -538,10 +562,13 @@ func (w *Watcher) keep(name string, as *agentState, tasks []*task.Task, now time
 				wk = "restart"
 			}
 			w.logWake(r, name, wk, "", "")
-			as.Kicked = sess.ID
+			as.Kicked, as.KickedAt, as.HandedOff = sess.ID, now, 0
 			r.Kicked[name] = kind
 			return nil
 		}
+	}
+	if held, err := w.handoff(name, sess.ID, as, now, r); err != nil || held {
+		return err
 	}
 	sent, err := w.nudge(name, as, r)
 	if err != nil || sent {
@@ -551,6 +578,92 @@ func (w *Watcher) keep(name string, as *agentState, tasks []*task.Task, now time
 }
 
 const maxLine = 300
+
+// handoff is the context hand-off of one running, kicked-off agent (D131). It reports whether
+// the agent is held: asked this pass, restarted, or still writing its hand-off, so nothing else
+// is typed into it.
+func (w *Watcher) handoff(name, sess string, as *agentState, now time.Time, r *Report) (bool, error) {
+	if w.ContextHandoff <= 0 || w.ContextWindow == nil {
+		return false, nil
+	}
+	if as.HandoffAsked != "" && as.HandoffAsked != sess { // restarted some other way meanwhile
+		as.HandoffAsked, as.HandoffAt, as.HandoffPct, as.HandoffLate = "", time.Time{}, 0, false
+	}
+	if as.HandoffAsked != "" {
+		// Done: its notes changed after the request, and it went idle after that (the turn that
+		// wrote them ended).
+		if changed := w.notesChanged(name); w.Manager.HookStatus(name) == "idle" && changed.After(as.HandoffAt) && as.Since.After(changed) {
+			if err := w.Manager.Restart(name); err != nil {
+				return true, fmt.Errorf("restarting %s for its hand-off: %w", name, err)
+			}
+			as.HandedOff = as.HandoffPct
+			as.HandoffAsked, as.HandoffAt, as.HandoffPct, as.HandoffLate = "", time.Time{}, 0, false
+			r.Handoff[name] = "restarted"
+			return true, nil
+		}
+		if !as.HandoffLate && now.Sub(as.HandoffAt) >= or(w.HandoffWait, 15*time.Minute) {
+			subject := fmt.Sprintf("%s hasn't written its context hand-off", name)
+			body := fmt.Sprintf("%s's context was %d%% full, so at %s the watcher asked it to write a hand-off in its notes (%s) and stop. "+
+				"After %s its notes haven't changed, or it hasn't gone idle since.\n\n"+
+				"It's still running. The watcher restarts it with a fresh context once its notes change and it's idle. "+
+				"To restart it now: aw restart %s.\n", name, as.HandoffPct, as.HandoffAt.Local().Format("15:04"), w.notes(name),
+				ago(now.Sub(as.HandoffAt)), name)
+			if _, err := w.Store.Send(&mail.Message{From: mail.Watcher, To: []string{mail.Human}, Kind: "status",
+				Subject: subject, Body: body}); err != nil {
+				return true, err
+			}
+			as.HandoffLate = true
+			r.Handoff[name] = "late"
+		}
+		return !as.HandoffLate, nil // once the human knows, mail and work nudges go on
+	}
+	window := w.ContextWindow(name)
+	if window <= 0 || w.turnsErr != nil {
+		return false, nil
+	}
+	var used int64 = -1
+	for i := len(w.turns) - 1; i >= 0; i-- {
+		if t := w.turns[i]; t.Agent == name {
+			if t.Time.Before(as.KickedAt) { // the last session's
+				break
+			}
+			used = t.Tokens()
+			break
+		}
+	}
+	pct := int(used * 100 / window)
+	if used < 0 || pct < w.ContextHandoff || !w.mayNudge(name) {
+		return false, nil
+	}
+	line := fmt.Sprintf("🧠 Your context is %d%% full. Write a hand-off in your notes (%s): your task and its state, what's done, "+
+		"what's next, decisions, open questions. Then stop: aw restarts you with a fresh context.", pct, w.notes(name))
+	if err := w.Tmux.SendText(tmux.SessionName(name), oneLine(line, maxLine)); err != nil {
+		return true, err
+	}
+	w.logWake(r, name, "handoff", fmt.Sprintf("%d%%", pct), "")
+	as.HandoffAsked, as.HandoffAt, as.HandoffPct, as.HandoffLate = sess, now, pct, false
+	r.Handoff[name] = fmt.Sprintf("asked %d%%", pct)
+	return true, nil
+}
+
+// handoffLine is the first line of a session restarted for a hand-off (D131).
+func (w *Watcher) handoffLine(name string, pct int) string {
+	return fmt.Sprintf("🔁 aw restarted you with a fresh context (the last was %d%% full). Read your hand-off in your notes (%s), "+
+		"then aw task mine and aw mail inbox, and continue where you left off.", pct, w.notes(name))
+}
+
+func (w *Watcher) notes(name string) string {
+	return filepath.Join(w.Manager.Home, "notes", name+".md")
+}
+
+// notesChanged is when the agent's notes last changed; zero when there are none.
+func (w *Watcher) notesChanged(name string) time.Time {
+	fi, err := os.Stat(w.notes(name))
+	if err != nil {
+		return time.Time{}
+	}
+	return fi.ModTime()
+}
 
 // movers are the agents whose move a task is (D51).
 func (w *Watcher) movers(t *task.Task) []string {

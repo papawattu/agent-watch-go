@@ -2843,3 +2843,38 @@ The gap: when a remote task's Loop fails, D118 blocks the task. When the human u
 - **Mutants caught:** boundary, pause, unblockonly, onlyrunning, report, lastterm, wire, print, default, watchreport, mail, resumedlist.
   - **phasecheck**, **agentonly** and **wireresumed** survived the first tests. They're caught by the AwaitingApproval case, by putting the other container after the agent one, and by the CLI resume check.
   - **retryevent** and **doubleretry** didn't compile, so they prove nothing.
+
+---
+
+## Cycle 32: context hand-off for local agents (D131)
+
+- **The request.** "you need to monitor the contexts of the local sessions and when it gets to >80% then ask the agent to summerise its work, start a new session, send the persona and continue".
+- **D131:** the watcher measures each local agent's context as its latest turn's tokens in the current session, over the model's window. At `context_handoff` % (default 80; 0 = off) it asks the idle agent, once, for a hand-off in its notes, then a stop. Once the notes have changed and the agent has gone idle after that, the watcher restarts it. The fresh session gets the persona as its system prompt, and a first line pointing at the hand-off.
+  - **Why notes:** the protocol already tells every agent to keep `$AW_HOME/notes/<agent>.md` current for restarts, and the restart line already points there. No new command or file is needed, and read-only personas can do it too.
+  - **The window:** `[context_windows]` overrides; else pi's models.json; else 200k for claude-code (1M for `[1m]`); else unknown, and no hand-off.
+  - **"Done"** means the notes changed after the request, and the idle report came after that change. An idle report from before the write isn't enough, because the agent may be mid-turn (a test caught the first version of this rule).
+  - **No nudges while waiting.** After `handoff_wait` (15m) the human is mailed once and nudges resume.
+  - **Turns are read once per pass**, shared with the budget and burn checks.
+
+### Tests
+- H1 TestContextHandoff:
+  - asks at 84% when idle, not under 80% and not when busy, with a line ≤300 chars naming the notes path; logs the `handoff` wake;
+  - asks once, and holds the mail nudge;
+  - no restart until the notes change; none for a notes change with no new idle report; none while busy;
+  - after the restart, the hand-off line goes once, and the held mail's nudge follows;
+  - the old session's turns don't ask again; a later plain restart gets the plain line; a new full session is asked again.
+- H2 TestHandoffLate: one human mail after handoff_wait; restarted when the hand-off comes.
+- H3 TestHandoffNot: no request on the last session's turns, with the setting off (turns still read), or with an unknown window.
+- H4 TestHandoffSettings: the defaults, the range, and that windows must be positive.
+- H5 TestContextWindow: overrides, pi models.json by provider and id, claude-code 200k and [1m].
+- H6 TestHandoffWiring: settings reach the watcher; turns are read for the hand-off alone; nothing is wired when it's off.
+- H7 TestHandoffEdges: exactly 80% asks; a request dropped by another restart lets nudges go on.
+- TestPrintHandoff: the three report lines.
+
+### Results
+- **Red:** after the scaffold, H1, H2 and H4–H6 failed on their assertions. H3 is negative and was checked with mutants.
+- **A wrong expectation in H1:** after the hand-off line, the held mail is nudged, which is right. The test now expects both lines.
+- **Mutants caught:** busy, oldsession, unknownwindow, idle, notes, hold, lateonce, handedoffflag, clearhanded, wake, readturns, onem, override, feed, default, range, windowpos.
+  - **boundary**, **off**, **since**, **othersession** and **wireoff** survived the first tests, and H7 plus the stronger H1, H3 and H6 catch them.
+  - **since** led to a rule fix: the idle report must come after the notes change, not just after the request.
+  - **modelid** didn't compile, so it proves nothing.

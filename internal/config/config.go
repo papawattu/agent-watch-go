@@ -40,6 +40,11 @@ type Settings struct {
 	DailyBudget float64  `toml:"daily_budget"` // USD per day; the human is mailed once a day past it; 0 = off (D77)
 	BurnAlert   int      `toml:"burn_alert"`   // tokens per minute per agent; mailed after burn_for; 0 = off
 	BurnFor     Duration `toml:"burn_for"`     // default 5m
+
+	// Context hand-off (D131): at this % of its context window a local agent is asked to write a
+	// hand-off to its notes, then restarted with a fresh context. nil = 80; 0 = off.
+	ContextHandoff *int     `toml:"context_handoff"`
+	HandoffWait    Duration `toml:"handoff_wait"` // how long to wait for the hand-off before telling the human; default 15m
 }
 
 // Duration is a time.Duration written as a Go duration string ("3m") in aw.toml.
@@ -115,6 +120,8 @@ type Config struct {
 	Settings Settings
 	Agents   []Agent                // sorted by name
 	Prices   map[string]usage.Price // per model, USD per million tokens (D71)
+	// ContextWindows overrides a model's context window in tokens (D131).
+	ContextWindows map[string]int64
 }
 
 type agentSpec struct {
@@ -128,12 +135,13 @@ type agentSpec struct {
 }
 
 type file struct {
-	Settings Settings               `toml:"settings"`
-	Team     map[string]int         `toml:"team"`
-	Agent    []agentSpec            `toml:"agent"`
-	Prices   map[string]usage.Price `toml:"prices"`
-	UI       UI                     `toml:"ui"`
-	Coxswain *Coxswain              `toml:"coxswain"`
+	Settings       Settings               `toml:"settings"`
+	Team           map[string]int         `toml:"team"`
+	Agent          []agentSpec            `toml:"agent"`
+	Prices         map[string]usage.Price `toml:"prices"`
+	ContextWindows map[string]int64       `toml:"context_windows"`
+	UI             UI                     `toml:"ui"`
+	Coxswain       *Coxswain              `toml:"coxswain"`
 }
 
 // Load reads and parses an aw.toml file.
@@ -165,6 +173,14 @@ func Parse(data []byte, personas map[string]*persona.Persona) (*Config, error) {
 	}
 	if m := f.Settings.MaxReminders; m != nil && *m < 0 {
 		return nil, fmt.Errorf("settings: max_reminders must be >= 0, got %d", *m)
+	}
+	if h := f.Settings.ContextHandoff; h != nil && (*h < 0 || *h > 99) {
+		return nil, fmt.Errorf("settings: context_handoff is a percentage from 1 to 99, or 0 for off; got %d", *h)
+	}
+	for model, n := range f.ContextWindows {
+		if n <= 0 {
+			return nil, fmt.Errorf("context_windows: %q must be a positive number of tokens", model)
+		}
 	}
 	if f.Settings.DailyBudget < 0 || f.Settings.BurnAlert < 0 {
 		return nil, fmt.Errorf("settings: daily_budget and burn_alert must be >= 0")
@@ -299,7 +315,7 @@ func Parse(data []byte, personas map[string]*persona.Persona) (*Config, error) {
 		}
 	}
 
-	c := &Config{Settings: f.Settings, Prices: f.Prices, UI: f.UI, Coxswain: f.Coxswain}
+	c := &Config{Settings: f.Settings, Prices: f.Prices, ContextWindows: f.ContextWindows, UI: f.UI, Coxswain: f.Coxswain}
 	for _, a := range agents {
 		c.Agents = append(c.Agents, *a)
 	}
@@ -340,6 +356,13 @@ func applyDefaults(s *Settings) {
 	if s.MaxReminders == nil {
 		two := 2
 		s.MaxReminders = &two
+	}
+	if s.ContextHandoff == nil {
+		pct := 80
+		s.ContextHandoff = &pct
+	}
+	if s.HandoffWait.D == 0 {
+		s.HandoffWait.D = 15 * time.Minute
 	}
 }
 
