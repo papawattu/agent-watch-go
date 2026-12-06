@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"agent-watch/internal/coxswain"
 	"os/exec"
 	"time"
 
@@ -52,6 +53,10 @@ type Snapshot struct {
 	BurnAlert int          // tokens per minute per agent; above it a row shows burning (D78); 0 = off
 	Personas  []PersonaRow // every persona the project knows (D79)
 	Nudges    []NudgeRow   // the watcher's view of each agent's mail (D82)
+	// coxswain (D98): Coxswain is the context ("" = not configured); LoopsErr is why Loops is stale.
+	Coxswain string
+	Loops    []coxswain.Loop
+	LoopsErr string
 }
 
 // PersonaRow is one persona definition.
@@ -102,6 +107,8 @@ type Backend interface {
 	PlanFile(path string) (string, error)
 	// Edit returns the editor command for a persona (name) or the config (D88).
 	Edit(kind, name string) (*exec.Cmd, error)
+	// Loop runs kubectl-cox <args...> for a Loop and returns its output (D99).
+	Loop(ns, name string, args ...string) (string, error)
 }
 
 // Outgoing is a new message from the human.

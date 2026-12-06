@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // coxEnv is a project with [coxswain] on context kc, namespace samples, and a fake cluster.
@@ -89,5 +91,46 @@ func TestWhoShowsLoops(t *testing.T) {
 	e.clusterErr = errors.New("error: context \"kc\" does not exist\nmore")
 	if out := e.run("", "who"); !strings.Contains(out, `coxswain: unreachable (coxswain (kc): error: context "kc" does not exist)`) {
 		t.Fatalf("unreachable:\n%s", out)
+	}
+}
+
+// C1 (cycle 22, D98): the TUI backend lists Loops at most once per poll, and a cluster error
+// never fails Load.
+func TestTUIBackendLoops(t *testing.T) {
+	e := coxEnv(t)
+	b, err := newTUIBackend(e.deps("", &bytes.Buffer{}, &bytes.Buffer{}, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lists := func() int {
+		n := 0
+		for _, a := range e.ran {
+			if len(a) > 3 && a[3] == "get" {
+				n++
+			}
+		}
+		return n
+	}
+	s, err := b.Load()
+	if err != nil || s.Coxswain != "kc" || len(s.Loops) != 5 || s.LoopsErr != "" {
+		t.Fatalf("load: %v %q %d %q", err, s.Coxswain, len(s.Loops), s.LoopsErr)
+	}
+	s, _ = b.Load() // a second later: the cached list
+	if lists() != 1 || len(s.Loops) != 5 {
+		t.Fatalf("listed %d times; %d loops", lists(), len(s.Loops))
+	}
+	e.clk = e.clk.Add(16 * time.Second)
+	e.clusterErr = errors.New("connection refused")
+	s, err = b.Load()
+	if err != nil || lists() != 2 || s.LoopsErr == "" || !strings.Contains(s.LoopsErr, "connection refused") {
+		t.Fatalf("after the poll interval, unreachable: %v, %d lists, %q", err, lists(), s.LoopsErr)
+	}
+	e.clusterErr = nil
+	e.cluster["kubectl-cox --context kc -n samples history paused"] = []byte("decisions\n")
+	if out, err := b.Loop("samples", "paused", "history"); err != nil || out != "decisions\n" {
+		t.Fatalf("Loop: %q %v", out, err)
+	}
+	if _, err := b.Loop("samples", "-rf", "approve"); err == nil {
+		t.Fatal("a bad name reached kubectl-cox")
 	}
 }

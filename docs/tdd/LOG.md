@@ -2335,3 +2335,68 @@ Specs: `docs/specs/coxswain-loops.md` §A1, A2, A4 and A6 (decided 2026-12-06), 
 ### Mutation spot-checks
 - **Caught:** conditions count only when `True`, the human check, the reason check, the context requirement, and the 63-character limit.
 - **`pending` was missed at first:** no fixture had a status present with an empty phase, which is what a freshly created Loop looks like. Now caught.
+
+---
+
+## Cycle 22: coxswain phase A, part 2: `:loops` in the TUI
+
+Spec §A3.
+
+### Decisions made while planning
+- **D98 Snapshot:** gains `Coxswain` (the context, "" = off), `Loops` and `LoopsErr`.
+  - The backend lists Loops at most once per `poll`, and caches them between TUI refreshes.
+  - An unreachable cluster sets `LoopsErr`. It never fails `Load`, so the rest of the TUI keeps working.
+- **D99 `:loops` (alias `:lo`):**
+  - Columns: NAME, NS, PHASE, ITER, WAITING, TOKENS, COST, PR, ACTIVE, AGE.
+  - Rows are coloured by phase: running phases busy, AwaitingApproval and Paused waiting, Failed error, Succeeded stopped.
+  - Read keys (anyone): `enter`/`d` describe, `h` history, `l` agent logs, `v` plan and `D` diff open text views over `kubectl-cox`.
+  - Action keys:
+    - `a`: approve, only when AwaitingApproval; asks first.
+    - `x`: reject; the reason prompt is the confirmation, and an empty reason runs nothing.
+    - `z`: pause or resume, by phase; asks first.
+    - `T`: retry, only when Failed with SandboxFailed; asks first.
+    - `Y`: redeliver, only when Succeeded and not delivered; asks first.
+    - `o`: flashes the PR URL.
+  - A key that doesn't apply says why and runs nothing.
+  - With no `[coxswain]`, `:loops` flashes "coxswain is not configured (add [coxswain] to .aw/aw.toml)" and doesn't open.
+- **D100 Footer:** to the left of the token figures it shows `Loops: 3 (1 awaiting)`, or `coxswain: unreachable` when the cluster can't be reached. Nothing is shown when the feature is off.
+- **Backend `Loop(ns, name, args...)`:** runs `kubectl-cox` and returns its output.
+- **Not now: switching log components with `1`–`4` inside the log view.** `l` shows the agent component, and the other components are available with `aw loop logs --component`. This is a known limitation.
+
+### Plan
+- **L1:** `:loops` shows the five synthetic Loops with PHASE, WAITING, COST and PR cells. Row styles are checked by name, and `:lo` is the alias.
+- **L2 keys:**
+  - `a` on `awaiting` asks, and `y` runs `approve`. On `paused`, `a` runs nothing and says why.
+  - `x` with an empty reason runs nothing; `x` with "no" runs `reject --reason no`.
+  - `z` on `paused` asks to resume.
+  - `T` on a Loop that isn't failed says why.
+  - `d` opens describe through `Loop`.
+- **L3:** off (flash, nothing opens). The footer shows `Loops: 5 (1 awaiting)`, and `coxswain: unreachable` when `LoopsErr` is set.
+- **C1 backend:**
+  - Load lists once within a poll interval, and again after it.
+  - The cluster error is in `LoopsErr`, and `Load` still succeeds.
+  - `Loop` runs `kubectl-cox --context kc -n samples history paused`.
+
+### Red
+- **L1–L3:** red on assertions.
+- **C1:** red on its assertion; `Load` left the coxswain fields empty.
+
+### Green
+- **UI:** `loops.go` adds `loopsRes`, `newLoopText`, `loopRead`, `loopAct` (eligibility, then ask) and `loopLine`.
+- **Commands:** `:loops`/`:lo` is in `cmdList` and refuses to open when coxswain is off.
+- **Footer:** the coxswain part comes before the token figures.
+- **Backend:** `loadLoops` keeps a cache with `loopsAt` and `loopsErr`. Stale rows stay visible while the error shows. `Loop` checks both names before running.
+- **Found by L1: `:lo` ran `:log`.** D93 runs the highlighted suggestion, and `log` sorts before `loops`. Exact name or alias matches now sort first. Rule 38: the D93 tests still pass.
+- **Wrong test expectation:** the tokens cell is `1.20k` (`usage.Human`), not `1.2k`.
+- **Found by the real-tmux smoke test:**
+  - The problem: `tmux send-keys ':loops'` arrives as one KeyRunes message of six runes, so `:` never opened command mode. A fast terminal or ssh can do the same.
+  - The fix: in normal mode, a multi-rune burst that isn't a bracketed paste is replayed one rune at a time.
+  - TestKeyBurst was red, then green. Real tmux then opened `:loops` from a burst.
+- **Smoke test against kind-coxswain:** the 6 `samples` Loops were listed with tokens and ages, `h` showed the history, and the footer read `Loops: 6`.
+
+### Mutation spot-checks
+- **Caught:** the poll cache, the approve gate, exact-first.
+- **`retry-reason` was missed at first:** no fixture had a Failed Loop with a reason other than SandboxFailed. The test now has one of each, and it's caught.
+
+### Known limitations
+- The log view can't switch components (`1`–`4`). Use `aw loop logs --component`.

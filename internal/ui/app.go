@@ -274,6 +274,16 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.Type == tea.KeyCtrlC {
 			return a, tea.Quit
 		}
+		if m.Type == tea.KeyRunes && len(m.Runes) > 1 && !m.Paste && a.mode == normal {
+			// A burst (tmux send-keys, a fast terminal) is several keys: replay them one at a time,
+			// so ":tasks" opens command mode and types "tasks".
+			var cmds []tea.Cmd
+			for _, r := range m.Runes {
+				_, c := a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+				cmds = append(cmds, c)
+			}
+			return a, tea.Batch(cmds...)
+		}
 		return a, a.keyMsg(m)
 	}
 	return a, nil
@@ -422,6 +432,7 @@ var cmdList = []struct{ name, alias, help string }{
 	{"plans", "pl", "plans found in the project and their slices"},
 	{"backlog", "bl", "open decisions, risks and deferred work"},
 	{"usage", "us", "token use and cost by agent, model or wake"},
+	{"loops", "lo", "coxswain Loops: phase, approval, PR"},
 	{"quit", "q", "leave aw tui"},
 }
 
@@ -460,12 +471,16 @@ func (a *App) suggestions() (head string, out []suggestion) {
 		}
 		return cmd + " ", out
 	}
+	var rest []suggestion
 	for _, c := range cmdList {
-		if strings.HasPrefix(c.name, line) || (line != "" && c.alias == line) {
-			out = append(out, suggestion{c.name, c.alias, c.help})
+		switch {
+		case line != "" && (c.name == line || c.alias == line):
+			out = append(out, suggestion{c.name, c.alias, c.help}) // an exact name or alias comes first
+		case strings.HasPrefix(c.name, line):
+			rest = append(rest, suggestion{c.name, c.alias, c.help})
 		}
 	}
-	return "", out
+	return "", append(out, rest...)
 }
 
 func (a *App) moveSel(d int) {
@@ -615,6 +630,12 @@ func (a *App) run(line string) tea.Cmd {
 		v = newTable(groupsRes, "", "")
 	case "nudges":
 		v = newTable(nudgesRes, "", "")
+	case "loops", "lo":
+		if a.snap.Coxswain == "" {
+			a.flashError("coxswain is not configured (add [coxswain] to .aw/aw.toml)")
+			return nil
+		}
+		v = newTable(loopsRes, "", "")
 	case "usage", "us":
 		v = newTable(usageRes, "today", "")
 	default:
@@ -835,8 +856,13 @@ func (a *App) footer() string {
 			st = flashErr
 		}
 		right = st.Render(a.flash) + " "
-	} else if t := a.tokenLine(); t != "" {
-		right = labelStyle.Render("Tokens: ") + t + " " // D73: on the crumbs line, so no view loses a row
+	} else {
+		if l := a.loopLine(); l != "" { // D100
+			right = labelStyle.Render(l) + "  "
+		}
+		if t := a.tokenLine(); t != "" {
+			right += labelStyle.Render("Tokens: ") + t + " " // D73: on the crumbs line, so no view loses a row
+		}
 	}
 	rw := ansi.StringWidth(right)
 	if rw > a.w {

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"agent-watch/internal/coxswain"
 	"agent-watch/internal/persona"
 	"bytes"
 	"fmt"
@@ -32,6 +33,10 @@ type tuiBackend struct {
 	p     *project
 	plans *plan.Scanner // kept, so its mtime cache spans refreshes (D64)
 	usage *usage.Reader // kept, so transcripts are read incrementally (D72)
+	// Loops are listed at most once per [coxswain] poll (D98).
+	loops    []coxswain.Loop
+	loopsErr string
+	loopsAt  time.Time
 }
 
 // newTUIBackend loads the project once; the TUI then reads it through the backend.
@@ -72,6 +77,7 @@ func (b *tuiBackend) Load() (ui.Snapshot, error) {
 	}
 	s.BurnAlert = p.Config.Settings.BurnAlert
 	s.Personas = personaRows(p)
+	b.loadLoops(&s)
 	if s.Nudges, err = b.nudgeRows(); err != nil {
 		return s, err
 	}
@@ -538,4 +544,43 @@ func personaFile(home, name string) (string, error) {
 		return "", err
 	}
 	return path, os.WriteFile(path, raw, 0o644)
+}
+
+// Loop runs kubectl-cox <verb> <name> <rest...> for one Loop (D99).
+func (b *tuiBackend) Loop(ns, name string, args ...string) (string, error) {
+	cx, err := b.d.cox(b.p)
+	if err != nil {
+		return "", err
+	}
+	if err := coxswain.ValidName(name); err != nil {
+		return "", err
+	}
+	if err := coxswain.ValidName(ns); err != nil {
+		return "", err
+	}
+	if len(args) == 0 {
+		return "", fmt.Errorf("no kubectl-cox command")
+	}
+	out, err := cx.Cox(ns, append([]string{args[0], name}, args[1:]...)...)
+	return string(out), err
+}
+
+// loadLoops fills the snapshot's coxswain fields, listing again only after the poll interval.
+func (b *tuiBackend) loadLoops(s *ui.Snapshot) {
+	x := b.p.Config.Coxswain
+	cx, err := b.d.cox(b.p)
+	if err != nil {
+		return
+	}
+	s.Coxswain = x.Context
+	if now := b.d.Now(); b.loopsAt.IsZero() || now.Sub(b.loopsAt) >= x.Poll.D {
+		b.loopsAt = now
+		ls, err := cx.List()
+		if err != nil {
+			b.loopsErr = err.Error()
+		} else {
+			b.loops, b.loopsErr = ls, ""
+		}
+	}
+	s.Loops, s.LoopsErr = b.loops, b.loopsErr
 }

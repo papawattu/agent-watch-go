@@ -80,3 +80,17 @@ func TestCommandSuggestionsScroll(t *testing.T) {
 	h.key(tea.KeyUp)
 	h.has("▸ " + commands[len(commands)-2])
 }
+
+// A burst of keys (tmux send-keys, a paste, a fast typist over ssh) arrives as one KeyRunes
+// message; in normal mode each rune is a key.
+func TestKeyBurst(t *testing.T) {
+	h := newH(t, 120, 30)
+	h.send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(":tasks")})
+	h.key(tea.KeyEnter)
+	h.has("Tasks(all)")
+	h.send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/Sign")})
+	h.key(tea.KeyEnter)
+	if got := h.rowKeys(); got != "T-2" {
+		t.Fatalf("filter from a burst: %s", got)
+	}
+}

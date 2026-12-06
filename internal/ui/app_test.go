@@ -85,6 +85,12 @@ func (f *fake) Attach(a string) (*exec.Cmd, error) {
 	}
 	return exec.Command("true"), nil
 }
+func (f *fake) Loop(ns, name string, args ...string) (string, error) {
+	k := strings.TrimSpace("loop " + ns + " " + name + " " + strings.Join(args, " "))
+	f.calls = append(f.calls, k)
+	return f.texts[k], f.actErr
+}
+
 func (f *fake) Describe(kind, id string) (string, error) {
 	k := "describe " + kind + " " + id
 	f.calls = append(f.calls, k)
