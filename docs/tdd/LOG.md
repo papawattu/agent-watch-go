@@ -2257,3 +2257,22 @@ The human restarted coxswain by killing each agent's tmux session. `aw down` wou
   - `Manager.Restart` now holds the stop-then-spawn logic that the TUI's `r` used, so both share it.
 - **Red:** `unknown command "restart"`, an assertion in the test.
 - **Mutations:** all three caught: the name pre-check, the human check (rewritten to compile, rule 43), and stop-first.
+
+---
+
+## `:` suggestions (asked for, 2026-12-06: "its not obvious what commands are available")
+
+- **D93:** typing `:` opens a dropdown under the command line listing every command, its alias and what it shows (`cmdList`). It narrows as you type.
+  - After `mail `, it lists mailboxes, each with its persona.
+  - `↑`/`↓` (or `ctrl-p`/`ctrl-n`) highlight an entry, and typing resets the highlight to the first match.
+  - `tab` completes the common prefix, or takes the highlighted entry when there's nothing common to add or one was chosen. The old flash listing the matches is gone, because the list replaces it.
+  - `enter` runs the highlighted entry, which is the first match unless you chose another. An argument or unknown name runs as typed. An empty line runs nothing unless you chose an entry.
+  - The list scrolls to keep the highlighted entry in view on short screens.
+  - `commands`, `cmdHelp` and `cmdKnown` are all derived from `cmdList`.
+- **Red:** both tests failed on assertions.
+- **Bugs found while making it green:**
+  - `chosen` read the input after Enter had cleared it.
+  - A typed alias beat a choice made with the arrows (`:t`, then `↓` to team, still ran tasks). The arrow choice now wins, and the typed-command check is gone.
+- **Mutation checks:**
+  - Caught: empty-enter, scroll, reset-on-typing (after a test was added) and the old typed-wins behaviour.
+  - typed-wins first survived because no test chose with the arrows and then pressed enter on an alias. That gap hid the bug above.

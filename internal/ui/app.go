@@ -71,6 +71,8 @@ type App struct {
 	action   func() error
 	done     string
 	onYes    func() // runs on the UI goroutine when the question is answered yes (D84)
+	sel      int    // the highlighted : suggestion (D93)
+	selMoved bool   // the user chose one with the arrows
 
 	flash    string
 	flashBad bool
@@ -300,7 +302,7 @@ func (a *App) keyMsg(k tea.KeyMsg) tea.Cmd {
 	}
 	switch k.String() {
 	case ":":
-		a.mode, a.input = command, nil
+		a.mode, a.input, a.sel, a.selMoved = command, nil, 0, false
 		return nil
 	case "/":
 		switch a.top().(type) {
@@ -342,6 +344,18 @@ func (a *App) keyMsg(k tea.KeyMsg) tea.Cmd {
 
 // typing edits the one-line input of the command, filter and prompt modes.
 func (a *App) typing(k tea.KeyMsg) tea.Cmd {
+	if a.mode == command { // D93: the suggestion list follows the input
+		switch k.Type {
+		case tea.KeyUp, tea.KeyCtrlP:
+			a.moveSel(-1)
+			return nil
+		case tea.KeyDown, tea.KeyCtrlN:
+			a.moveSel(1)
+			return nil
+		case tea.KeyBackspace, tea.KeySpace, tea.KeyRunes:
+			a.sel, a.selMoved = 0, false
+		}
+	}
 	switch k.Type {
 	case tea.KeyEsc:
 		a.mode, a.input = normal, nil
@@ -360,10 +374,13 @@ func (a *App) typing(k tea.KeyMsg) tea.Cmd {
 	case tea.KeyEnter:
 		text := string(a.input)
 		md := a.mode
+		if md == command {
+			text = a.chosen(strings.TrimSpace(text)) // reads the input, so before it's cleared
+		}
 		a.mode, a.input = normal, nil
 		switch md {
 		case command:
-			return a.run(strings.TrimSpace(text))
+			return a.run(text)
 		case filtering:
 			a.setFilter(a.top().(*tableView), text)
 		case prompting:
@@ -390,8 +407,131 @@ func (a *App) setFilter(t *tableView, f string) bool {
 	return true
 }
 
-// commands are what : completes (D38); aliases still run but aren't offered.
-var commands = []string{"agents", "tasks", "personas", "team", "groups", "nudges", "mail", "inbox", "threads", "log", "plans", "backlog", "usage", "quit"}
+// cmdList is what : offers (D38, D93), in order, with its alias and what it shows.
+var cmdList = []struct{ name, alias, help string }{
+	{"agents", "ag", "every agent: state, status, task, tokens"},
+	{"tasks", "t", "the task board"},
+	{"personas", "pe", "persona definitions and their agents"},
+	{"team", "", "wanted vs running agents per persona"},
+	{"groups", "", "@team and @<persona> mail groups"},
+	{"nudges", "", "what the watcher has told each agent"},
+	{"mail", "m", "every mailbox (mail <name>: one)"},
+	{"inbox", "i", "your mailbox"},
+	{"threads", "th", "mail grouped by conversation"},
+	{"log", "", "every message, newest first"},
+	{"plans", "pl", "plans found in the project and their slices"},
+	{"backlog", "bl", "open decisions, risks and deferred work"},
+	{"usage", "us", "token use and cost by agent, model or wake"},
+	{"quit", "q", "leave aw tui"},
+}
+
+// commands are the names : completes; aliases still run but aren't offered.
+var commands, cmdHelp, cmdKnown = func() ([]string, map[string]string, map[string]bool) {
+	var names []string
+	help, known := map[string]string{}, map[string]bool{}
+	for _, c := range cmdList {
+		names = append(names, c.name)
+		help[c.name], known[c.name] = c.help, true
+		if c.alias != "" {
+			known[c.alias] = true
+		}
+	}
+	return names, help, known
+}()
+
+// suggestion is one entry in the : list.
+type suggestion struct{ name, alias, help string }
+
+// suggestions are what the : line could become: commands, or mailboxes after "mail " (D93).
+func (a *App) suggestions() (head string, out []suggestion) {
+	line := string(a.input)
+	if cmd, arg, ok := strings.Cut(line, " "); ok {
+		if cmd != "mail" && cmd != "m" {
+			return "", nil
+		}
+		boxes := []suggestion{{name: "human", help: "you"}}
+		for _, ag := range a.snap.Agents {
+			boxes = append(boxes, suggestion{name: ag.Name, help: ag.Persona})
+		}
+		for _, b := range boxes {
+			if strings.HasPrefix(b.name, arg) {
+				out = append(out, b)
+			}
+		}
+		return cmd + " ", out
+	}
+	for _, c := range cmdList {
+		if strings.HasPrefix(c.name, line) || (line != "" && c.alias == line) {
+			out = append(out, suggestion{c.name, c.alias, c.help})
+		}
+	}
+	return "", out
+}
+
+func (a *App) moveSel(d int) {
+	_, ss := a.suggestions()
+	if len(ss) == 0 {
+		return
+	}
+	a.sel = min(max(a.sel+d, 0), len(ss)-1)
+	a.selMoved = true
+}
+
+// chosen is the line enter runs: the highlighted suggestion, which is the first match unless
+// the arrows chose another. With nothing matching (an argument, an unknown name) it's the line
+// as typed; an empty line runs nothing unless one was chosen.
+func (a *App) chosen(line string) string {
+	head, ss := a.suggestions()
+	if len(ss) == 0 || (line == "" && !a.selMoved) {
+		return line
+	}
+	return head + ss[min(a.sel, len(ss)-1)].name
+}
+
+// suggestBox draws the : list over the top of the body, keeping the highlighted entry in view.
+func (a *App) suggestBox(body []string, w, h int) []string {
+	_, ss := a.suggestions()
+	if len(ss) == 0 || h < 3 {
+		return body
+	}
+	rows := min(len(ss), h-2)
+	first := min(max(a.sel-rows+1, 0), len(ss)-rows)
+	nameW, aliasW := 0, 0
+	for _, s := range ss {
+		nameW, aliasW = max(nameW, len(s.name)), max(aliasW, len(s.alias))
+	}
+	var lines []string
+	for _, s := range ss[first : first+rows] {
+		l := "  " + fit(s.name, nameW)
+		if aliasW > 0 {
+			l += "  " + fit(s.alias, aliasW)
+		}
+		l += "  " + s.help + " "
+		lines = append(lines, l)
+	}
+	dw := 0
+	for _, l := range lines {
+		dw = max(dw, ansi.StringWidth(l))
+	}
+	title := "─ Commands ↑↓ tab enter "
+	if head, _ := a.suggestions(); head != "" {
+		title = "─ Mailboxes ↑↓ tab enter "
+	}
+	dw = min(max(dw, ansi.StringWidth(title)+1), w-2)
+	out := make([]string, h)
+	copy(out, body)
+	out[0] = dialogStyle.Render("┌" + clip(title+strings.Repeat("─", max(dw-ansi.StringWidth(title), 0)), dw) + "┐")
+	for i, l := range lines {
+		if first+i == a.sel {
+			l = "▸ " + strings.TrimPrefix(l, "  ")
+			out[i+1] = "│" + crumbStyle.Render(fit(l, dw)) + dialogStyle.Render("│")
+			continue
+		}
+		out[i+1] = dialogStyle.Render("│" + fit(l, dw) + "│")
+	}
+	out[rows+1] = dialogStyle.Render("└" + strings.Repeat("─", dw) + "┘")
+	return out
+}
 
 // complete is tab in : (D38): a command name, or a mailbox after "mail ".
 func (a *App) complete() {
@@ -421,10 +561,13 @@ func (a *App) complete() {
 			prefix = prefix[:len(prefix)-1]
 		}
 	}
-	a.input = []rune(head + prefix)
-	if len(match) > 1 {
-		a.setFlash(strings.Join(match, "  "), false)
+	if prefix == word || a.selMoved { // nothing common to add, or one was chosen: take the highlighted one (D93)
+		if _, ss := a.suggestions(); len(ss) > 0 {
+			prefix = ss[min(a.sel, len(ss)-1)].name
+		}
 	}
+	a.input = []rune(head + prefix)
+	a.sel, a.selMoved = 0, false
 }
 
 // run executes a : command (V5).
@@ -628,6 +771,9 @@ func (a *App) box() []string {
 	body := a.top().body(a, cw, inner)
 	if a.mode == confirming {
 		body = a.dialog(body, cw, inner)
+	}
+	if a.mode == command {
+		body = a.suggestBox(body, cw, inner)
 	}
 	if a.mode == composing && a.form != nil {
 		body = overlay(body, a.form.box(cw, inner), cw, inner)

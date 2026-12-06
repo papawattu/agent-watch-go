@@ -14,7 +14,7 @@ aw tui                # k9s-style UI: :agents :tasks :mail :inbox :threads :log 
                       #   mail: t thread, u read/unread, F flag, ctrl-d delete (to trash/),
                       #   shift-letter sorts (see ?), ctrl-r refresh, text views: / search, n/N next/prev, w wrap
                       # views: :agents :tasks :personas :team :groups :nudges :mail :inbox :threads :log
-                      #   :plans :backlog :usage; space marks agents for bulk r/ctrl-d/m
+                      #   :plans :backlog :usage (":" lists them all; arrows, tab, enter); space marks agents for bulk r/ctrl-d/m
                       #   0-9 scope :mail/:agents/:tasks (1 human, 2-9 [ui] favorites); e edits
                       #   skin: .aw/skin.yaml or ~/.config/aw/skin.yaml (status.busy: "#00ff00", ...)
 aw who                # agents, state, hook status, runtime/model/MCP/tools, unread mail
