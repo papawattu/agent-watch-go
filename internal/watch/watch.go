@@ -117,28 +117,29 @@ var (
 
 // Report says what one Tick did.
 type Report struct {
-	LoopEvents    []string            // Loop events mailed this pass (D103)
-	Dispatched    []string            // "T-n loop-name" per task dispatched to a remote agent (D109)
-	RemoteMoved   []string            // "T-n <kind>" per task move sent as a remote agent (D117-D119)
-	NotDispatched map[string]string   // remote agents' tasks that couldn't be dispatched, and why (D111)
-	LoopsDeleted  []string            // old Loops the dispatcher deleted (D126)
-	Redelivered   []string            // "T-n loop-name" per remote Loop whose failed delivery was re-run (D128)
-	LoopsDown     string              // a new coxswain outage, reported once (D103)
-	Synced        map[string]string   // qa worktrees moved (the commit) or newly skipped ("skipped: why") (D90)
-	Scheduled     []string            // crashed, restart scheduled
-	Restarted     []string            // restarted this pass
-	Failed        []string            // crashed too often, given up (reported once)
-	Orphans       []string            // aw-* sessions not in the config
-	Nudged        map[string]int      // agent -> number of messages in its nudge
-	Violations    map[string][]string // agent -> files newly reported outside its writes globs
-	Kicked        map[string]string   // agent -> "start" or "restart": the first line of a session
-	Worked        map[string]string   // agent -> the task its work nudge named
-	Escalated     []string            // agent/T-n escalated after its reminders
-	Alerted       map[string]string   // agent -> stalled | waiting, mailed this pass
-	Stale         []string            // tasks reported stale this pass
-	Budget        string              // the day's budget mail, when sent this pass (D77)
-	Burning       []string            // agents reported burning this pass
-	WakeLogErr    string              // writing the wake log failed (D75); typing went ahead
+	LoopEvents      []string            // Loop events mailed this pass (D103)
+	Dispatched      []string            // "T-n loop-name" per task dispatched to a remote agent (D109)
+	RemoteMoved     []string            // "T-n <kind>" per task move sent as a remote agent (D117-D119)
+	NotDispatched   map[string]string   // remote agents' tasks that couldn't be dispatched, and why (D111)
+	LoopsDeleted    []string            // old Loops the dispatcher deleted (D126)
+	Redelivered     []string            // "T-n loop-name" per remote Loop whose failed delivery was re-run (D128)
+	BranchesDeleted []string            // finished tasks' branches deleted from git_remote (D129)
+	LoopsDown       string              // a new coxswain outage, reported once (D103)
+	Synced          map[string]string   // qa worktrees moved (the commit) or newly skipped ("skipped: why") (D90)
+	Scheduled       []string            // crashed, restart scheduled
+	Restarted       []string            // restarted this pass
+	Failed          []string            // crashed too often, given up (reported once)
+	Orphans         []string            // aw-* sessions not in the config
+	Nudged          map[string]int      // agent -> number of messages in its nudge
+	Violations      map[string][]string // agent -> files newly reported outside its writes globs
+	Kicked          map[string]string   // agent -> "start" or "restart": the first line of a session
+	Worked          map[string]string   // agent -> the task its work nudge named
+	Escalated       []string            // agent/T-n escalated after its reminders
+	Alerted         map[string]string   // agent -> stalled | waiting, mailed this pass
+	Stale           []string            // tasks reported stale this pass
+	Budget          string              // the day's budget mail, when sent this pass (D77)
+	Burning         []string            // agents reported burning this pass
+	WakeLogErr      string              // writing the wake log failed (D75); typing went ahead
 }
 
 type agentState struct {
@@ -1078,7 +1079,8 @@ func (w *Watcher) watchLoops(st *state, now time.Time, r *Report) error {
 type RemoteResult struct {
 	Dispatched, Moved, Deleted []string
 	Redelivered                []string          // "T-n loop-name" per failed delivery re-run (D128)
-	Problems                   map[string]string // by task ID, or "loop <name>" for a Loop that couldn't be deleted
+	Branches                   []string          // finished tasks' branches deleted (D129)
+	Problems                   map[string]string // by task ID, "loop <name>" for a Loop that couldn't be deleted, or "branches"
 }
 
 // remote runs the dispatcher and mails the human each new problem once (D111).
@@ -1092,6 +1094,7 @@ func (w *Watcher) remote(st *state, ls []coxswain.Loop, r *Report) error {
 	r.RemoteMoved = append(r.RemoteMoved, rr.Moved...)
 	r.LoopsDeleted = append(r.LoopsDeleted, rr.Deleted...)
 	r.Redelivered = append(r.Redelivered, rr.Redelivered...)
+	r.BranchesDeleted = append(r.BranchesDeleted, rr.Branches...)
 	r.NotDispatched = problems
 	var now []string
 	for _, id := range slices.Sorted(maps.Keys(problems)) {
@@ -1103,6 +1106,9 @@ func (w *Watcher) remote(st *state, ls []coxswain.Loop, r *Report) error {
 		subject, body := id+" not dispatched to coxswain", id+" couldn't be dispatched to its remote agent"
 		if name, ok := strings.CutPrefix(id, "loop "); ok { // D126: an old Loop that couldn't be deleted
 			subject, body = "couldn't delete old Loop "+name, "The watcher couldn't delete the old Loop "+name
+		}
+		if id == "branches" { // D129
+			subject, body = "couldn't clean up finished tasks' branches", "The watcher couldn't list or delete finished tasks' branches on git_remote"
 		}
 		if _, err := w.Store.Send(&mail.Message{From: mail.Watcher, To: []string{mail.Human}, Kind: "status", Task: taskRef(id),
 			Subject: subjectLine(subject, 60),

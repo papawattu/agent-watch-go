@@ -249,16 +249,19 @@ func loopCmd(d Deps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			names, err := p.dispatcher(cx, d.Now).Purge(ls, all, dryRun)
+			got, err := p.dispatcher(cx, d.Now).Purge(ls, all, dryRun)
 			out := cmd.OutOrStdout()
 			verb := "deleted"
 			if dryRun {
 				verb = "would delete"
 			}
-			for _, n := range names {
+			for _, n := range got.Loops {
 				fmt.Fprintf(out, "%s %s\n", verb, n)
 			}
-			if len(names) == 0 && err == nil {
+			for _, b := range got.Branches {
+				fmt.Fprintf(out, "%s branch %s\n", verb, b)
+			}
+			if len(got.Loops)+len(got.Branches) == 0 && err == nil {
 				fmt.Fprintln(out, "nothing to purge")
 			}
 			return err

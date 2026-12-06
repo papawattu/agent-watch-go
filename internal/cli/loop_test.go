@@ -353,6 +353,10 @@ func TestLoopPurge(t *testing.T) {
 		"[coxswain]\ncontext = \"kc\"\nnamespaces = [\"aw-cox\"]\nrepo = \"https://github.com/o/r.git\"\ngit_remote = \"cox\"\n"), 0o644)
 	e.run("", "task", "new", "-s", "Remote work")
 	e.run("", "task", "close", "T-1", "-m", "done")
+	bare := t.TempDir()
+	e.git(bare, "init", "-q", "--bare")
+	e.git(e.root, "remote", "add", "cox", bare)
+	e.git(e.root, "push", "-q", "cox", "HEAD:refs/heads/aw/cox-builder-1/T-1-base")
 	const get = "kubectl --context kc get loops.coxswain.wattu.com -n aw-cox -o json"
 	loop := func(name, task, phase string) string {
 		return `{"metadata":{"name":"` + name + `","namespace":"aw-cox","creationTimestamp":"` + e.clk.Format(time.RFC3339) + `",
@@ -371,11 +375,12 @@ func TestLoopPurge(t *testing.T) {
 	}
 	e.fails("qa", "for the human", "loop", "purge")
 	if out := e.run("", "loop", "purge", "--dry-run"); !strings.Contains(out, "would delete cox-builder-1-t-1-1") ||
+		!strings.Contains(out, "would delete branch aw/cox-builder-1/T-1-base") ||
 		strings.Contains(out, "t-2-1") || deletes() != 0 {
 		t.Fatalf("dry run: %s (%d deletes)", out, deletes())
 	}
 	out := e.run("", "loop", "purge")
-	if !strings.Contains(out, "deleted cox-builder-1-t-1-1") || deletes() != 1 {
+	if !strings.Contains(out, "deleted cox-builder-1-t-1-1") || !strings.Contains(out, "deleted branch aw/cox-builder-1/T-1-base") || deletes() != 1 {
 		t.Fatalf("purge: %s (%d deletes)", out, deletes())
 	}
 	e.cluster[get] = []byte(`{"items":[` + loop("cox-builder-1-t-2-1", "T-2", "Implementing") + `]}`)
@@ -394,6 +399,11 @@ func TestWatchCleansUpLoops(t *testing.T) {
 	e.run("", "task", "close", "T-1", "-m", "done")
 	e.run("", "task", "new", "-s", "two")
 	e.run("", "task", "close", "T-2", "-m", "done")
+	bare := t.TempDir()
+	e.git(bare, "init", "-q", "--bare")
+	e.git(e.root, "remote", "add", "cox", bare)
+	e.git(e.root, "push", "-q", "cox", "HEAD:refs/heads/aw/cox-builder-1/T-1-base")
+	e.clk = e.clk.Add(25 * time.Hour) // D129: T-1 was closed 25h ago, so its branch goes too
 	loop := func(name, task string, ago time.Duration) string {
 		return `{"metadata":{"name":"` + name + `","namespace":"aw-cox","creationTimestamp":"` + e.clk.Add(-ago).Format(time.RFC3339) + `",
 			"labels":{"agent-watch/task":"` + task + `","agent-watch/agent":"cox-builder-1","agent-watch/project":"acme"}},
@@ -402,7 +412,8 @@ func TestWatchCleansUpLoops(t *testing.T) {
 	e.cluster = map[string][]byte{"kubectl --context kc get loops.coxswain.wattu.com -n aw-cox -o json": []byte(`{"items":[` +
 		loop("cox-builder-1-t-1-1", "T-1", 25*time.Hour) + `,` + loop("cox-builder-1-t-2-1", "T-2", 2*time.Hour) + `]}`)}
 	out := e.run("", "watch", "--once")
-	if !strings.Contains(out, "deleted old Loop cox-builder-1-t-1-1") || strings.Contains(out, "t-2-1") {
+	if !strings.Contains(out, "deleted old Loop cox-builder-1-t-1-1") || strings.Contains(out, "t-2-1") ||
+		!strings.Contains(out, "deleted finished task's branch aw/cox-builder-1/T-1-base") {
 		t.Fatalf("watch: %s", out)
 	}
 }

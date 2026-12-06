@@ -579,14 +579,14 @@ func TestPurge(t *testing.T) {
 		f.mine("cox-builder-1-t-2-1", "T-2", "Implementing", time.Minute),
 	}
 	got, err := f.d.Purge(loops, false, true)
-	if err != nil || len(got) != 1 || got[0] != "cox-builder-1-t-1-1" || len(f.deletes()) != 0 {
-		t.Fatalf("dry run: %q %v, ran %q", got, err, f.deletes())
+	if err != nil || len(got.Loops) != 1 || got.Loops[0] != "cox-builder-1-t-1-1" || len(f.deletes()) != 0 {
+		t.Fatalf("dry run: %+v %v, ran %q", got, err, f.deletes())
 	}
-	if got, err = f.d.Purge(loops, false, false); err != nil || strings.Join(got, ",") != "cox-builder-1-t-1-1" {
-		t.Fatalf("purge: %q %v", got, err)
+	if got, err = f.d.Purge(loops, false, false); err != nil || strings.Join(got.Loops, ",") != "cox-builder-1-t-1-1" {
+		t.Fatalf("purge: %+v %v", got, err)
 	}
-	if got, err = f.d.Purge(loops[1:], true, false); err != nil || strings.Join(got, ",") != "cox-builder-1-t-1-2" {
-		t.Fatalf("purge --all: %q %v", got, err)
+	if got, err = f.d.Purge(loops[1:], true, false); err != nil || strings.Join(got.Loops, ",") != "cox-builder-1-t-1-2" {
+		t.Fatalf("purge --all: %+v %v", got, err)
 	}
 	if len(f.deletes()) != 2 {
 		t.Fatalf("kubectl: %q", f.deletes())
@@ -754,5 +754,103 @@ func TestRedeliver(t *testing.T) {
 	f.clk = f.clk.Add(time.Minute)
 	if res = f.d.Pass([]coxswain.Loop{l}); len(res.Redelivered)+len(res.Moved) != 0 || redeliver() != 2 {
 		t.Fatalf("after the unblock's redeliver: %+v (%d)", res, redeliver())
+	}
+}
+
+// push makes a branch on the fixture's remote.
+func (f *fx) push(branch string) {
+	f.t.Helper()
+	git(f.t, f.root, "push", "-q", "cox", "main:refs/heads/"+branch)
+}
+
+func (f *fx) remoteBranches() []string {
+	f.t.Helper()
+	out := git(f.t, f.bare, "for-each-ref", "--format=%(refname:short)", "refs/heads/")
+	return strings.Fields(out)
+}
+
+// B1 (D129): the watcher deletes a remote agent's branches on git_remote once their task has
+// been finished for loop_retention: its base and every round's delivery branch. It leaves open
+// tasks' branches, young ones, other agents' and anything not aw's, and looks at most hourly.
+func TestCleanupBranches(t *testing.T) {
+	f := setup(t, true)
+	f.d.Keep = 24 * time.Hour
+	f.d.Now = func() time.Time { return f.clk }
+	f.task("done", "", "cox-builder-1")  // T-1
+	f.task("open", "", "cox-builder-1")  // T-2
+	f.task("young", "", "cox-builder-1") // T-3
+	f.task("local", "", "orchestrator")  // T-4
+	for _, b := range []string{
+		"aw/cox-builder-1/T-1-base", "aw/cox-builder-1/cox-builder-1-t-1-1-0123abcd", "aw/cox-builder-1/cox-builder-1-t-1-2-4567cdef",
+		"aw/cox-builder-1/T-2-base", "aw/cox-builder-1/cox-builder-1-t-2-1-89abcdef",
+		"aw/cox-builder-1/T-3-base",
+		"aw/orchestrator/T-4-base", "aw/cox-builder-1/T-9-base", "aw/cox-builder-1/notes", "feature",
+		"aw/cox-builder-1/T-1-wip", "aw/cox-builder-1/cox-builder-1-t-1-notes", // a finished task's, but not aw's names
+	} {
+		f.push(b)
+	}
+	f.d.Tasks.Close(task.Human, "T-1", "done")
+	if _, err := f.d.Tasks.Close(task.Human, "T-4", "done"); err != nil {
+		t.Fatal(err)
+	}
+	f.clk = f.clk.Add(25 * time.Hour)
+	f.d.Tasks.Close(task.Human, "T-3", "done") // closed just now
+	res := f.d.Pass(nil)
+	want := "aw/cox-builder-1/T-1-base,aw/cox-builder-1/cox-builder-1-t-1-1-0123abcd,aw/cox-builder-1/cox-builder-1-t-1-2-4567cdef"
+	if strings.Join(res.Branches, ",") != want || len(res.Problems) != 0 {
+		t.Fatalf("deleted %q (problems %v)", res.Branches, res.Problems)
+	}
+	left := strings.Join(f.remoteBranches(), ",")
+	for _, b := range strings.Split(want, ",") {
+		if strings.Contains(left, b) {
+			t.Fatalf("%s still on the remote: %s", b, left)
+		}
+	}
+	for _, b := range []string{"aw/cox-builder-1/T-2-base", "aw/cox-builder-1/cox-builder-1-t-2-1-89abcdef", "aw/cox-builder-1/T-3-base",
+		"aw/orchestrator/T-4-base", "aw/cox-builder-1/T-9-base", "aw/cox-builder-1/notes", "feature",
+		"aw/cox-builder-1/T-1-wip", "aw/cox-builder-1/cox-builder-1-t-1-notes"} {
+		if !strings.Contains(","+left+",", ","+b+",") {
+			t.Fatalf("%s was deleted: %s", b, left)
+		}
+	}
+	// Within the hour of that sweep, a new branch of T-1's waits; after it, it goes.
+	f.push("aw/cox-builder-1/cox-builder-1-t-1-3-aaaa1111")
+	f.clk = f.clk.Add(30 * time.Minute)
+	if res = f.d.Pass(nil); len(res.Branches) != 0 {
+		t.Fatalf("swept again after 30m: %q", res.Branches)
+	}
+	f.clk = f.clk.Add(31 * time.Minute)
+	if res = f.d.Pass(nil); strings.Join(res.Branches, ",") != "aw/cox-builder-1/cox-builder-1-t-1-3-aaaa1111" {
+		t.Fatalf("after the hour: %q", res.Branches)
+	}
+	// Not looked at again within the hour, even though T-2 and T-3 are now old enough.
+	f.clk = f.clk.Add(30 * time.Minute)
+	f.d.Tasks.Close(task.Human, "T-2", "done")
+	f.clk = f.clk.Add(25 * time.Hour)
+	f.d.swept = f.clk.Add(-59 * time.Minute)
+	if res = f.d.Pass(nil); len(res.Branches) != 0 {
+		t.Fatalf("swept within the hour: %q", res.Branches)
+	}
+	f.clk = f.clk.Add(2 * time.Minute)
+	if res = f.d.Pass(nil); strings.Join(res.Branches, ",") != "aw/cox-builder-1/T-2-base,aw/cox-builder-1/T-3-base,aw/cox-builder-1/cox-builder-1-t-2-1-89abcdef" {
+		t.Fatalf("after the hour: %q", res.Branches)
+	}
+}
+
+// B2 (D129): purge deletes finished tasks' branches whatever their age; --dry-run only lists them.
+func TestPurgeBranches(t *testing.T) {
+	f := setup(t, true)
+	f.d.Keep = 24 * time.Hour
+	f.d.Now = func() time.Time { return f.clk }
+	f.task("done", "", "cox-builder-1") // T-1
+	f.push("aw/cox-builder-1/T-1-base")
+	f.d.Tasks.Close(task.Human, "T-1", "done")
+	got, err := f.d.Purge(nil, false, true)
+	if err != nil || strings.Join(got.Branches, ",") != "aw/cox-builder-1/T-1-base" || len(f.remoteBranches()) != 1 {
+		t.Fatalf("dry run: %+v %v %q", got, err, f.remoteBranches())
+	}
+	if got, err = f.d.Purge(nil, false, false); err != nil || strings.Join(got.Branches, ",") != "aw/cox-builder-1/T-1-base" ||
+		len(f.remoteBranches()) != 0 {
+		t.Fatalf("purge: %+v %v %q", got, err, f.remoteBranches())
 	}
 }

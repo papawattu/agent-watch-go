@@ -44,7 +44,11 @@ type Dispatcher struct {
 	progress            map[string]progress  // by Loop: when it last moved (D127)
 	missing             map[string]int       // by agent/task: passes in a row its Loop wasn't listed (D127)
 	redelivered         map[string]time.Time // by Loop: when aw re-ran its delivery (D128)
+	swept               time.Time            // when finished tasks' branches were last looked for (D129)
 }
+
+// Purged is what Purge deleted, or with dryRun would delete.
+type Purged struct{ Loops, Branches []string }
 
 // progress is a Loop's phase and tokens, and when either last changed.
 type progress struct {
@@ -63,6 +67,7 @@ type Result struct {
 	Moved       []string // "T-n <kind>" per task move sent as its agent (D117-D119)
 	Deleted     []string // old Loops deleted (D126)
 	Redelivered []string // "T-n loop-name" per Loop whose failed delivery aw re-ran (D128)
+	Branches    []string // finished tasks' branches deleted from git_remote (D129)
 	Problems    map[string]string
 }
 
@@ -200,6 +205,18 @@ func (d *Dispatcher) Pass(loops []coxswain.Loop) Result {
 		}
 		res.Moved = append(res.Moved, t.ID+" "+kind)
 	}
+	if d.Keep > 0 && now.Sub(d.swept) >= time.Hour { // D129: a call to git_remote, so hourly
+		d.swept = now
+		bs, err := d.branches(tasks, d.Keep)
+		if err == nil && len(bs) > 0 {
+			err = d.deleteBranches(bs)
+		}
+		if err != nil {
+			res.Problems["branches"] = err.Error()
+		} else {
+			res.Branches = bs
+		}
+	}
 	if d.Keep > 0 {
 		for _, l := range d.old(loops, tasks, d.Keep, false) {
 			if err := d.delete(l); err != nil {
@@ -215,21 +232,89 @@ func (d *Dispatcher) Pass(loops []coxswain.Loop) Result {
 // Purge deletes, now, the finished Loops cleanup would delete once they're old; with all, also
 // open tasks' finished latest rounds, which aw then can't retry or redeliver (D126). A running
 // Loop is never deleted. With dryRun it only lists them.
-func (d *Dispatcher) Purge(loops []coxswain.Loop, all, dryRun bool) ([]string, error) {
+func (d *Dispatcher) Purge(loops []coxswain.Loop, all, dryRun bool) (Purged, error) {
+	var out Purged
 	tasks, err := d.Tasks.List()
 	if err != nil {
-		return nil, err
+		return out, err
 	}
-	var out []string
 	for _, l := range d.old(loops, tasks, 0, all) {
 		if !dryRun {
 			if err := d.delete(l); err != nil {
 				return out, fmt.Errorf("deleting Loop %s: %w", l.Name, err)
 			}
 		}
-		out = append(out, l.Name)
+		out.Loops = append(out.Loops, l.Name)
 	}
+	bs, err := d.branches(tasks, 0)
+	if err != nil {
+		return out, err
+	}
+	if !dryRun && len(bs) > 0 {
+		if err := d.deleteBranches(bs); err != nil {
+			return out, err
+		}
+	}
+	out.Branches = bs
 	return out, nil
+}
+
+var (
+	baseBranch     = regexp.MustCompile(`^(T-[1-9][0-9]*)-base$`)
+	deliveryBranch = regexp.MustCompile(`^t-([1-9][0-9]*)-[0-9]+-[0-9a-f]+$`)
+)
+
+// branches lists the remote agents' branches on git_remote whose task has been finished for
+// keep (D129): aw/<agent>/T-n-base and each round's aw/<agent>/<agent>-t-n-<round>-<uid>.
+func (d *Dispatcher) branches(tasks []*task.Task, keep time.Duration) ([]string, error) {
+	x := d.Config.Coxswain
+	out, err := runGit(d.Root, "ls-remote", "--heads", x.GitRemote, "refs/heads/aw/*")
+	if err != nil {
+		return nil, err
+	}
+	byID := map[string]*task.Task{}
+	for _, t := range tasks {
+		byID[t.ID] = t
+	}
+	now := d.now()
+	var bs []string
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		b := strings.TrimPrefix(f[1], "refs/heads/")
+		t, ok := byID[d.branchTask(b)]
+		if !ok || t.Open() || len(t.History) == 0 || now.Sub(t.History[len(t.History)-1].At) < keep {
+			continue
+		}
+		bs = append(bs, b)
+	}
+	return bs, nil
+}
+
+// branchTask is the task a remote agent's branch belongs to, or "".
+func (d *Dispatcher) branchTask(b string) string {
+	for _, a := range d.Config.Agents {
+		rest, ok := strings.CutPrefix(b, "aw/"+a.Name+"/")
+		if !a.Remote() || !ok {
+			continue
+		}
+		if m := baseBranch.FindStringSubmatch(rest); m != nil {
+			return m[1]
+		}
+		if r, ok := strings.CutPrefix(rest, strings.ToLower(a.Name)+"-"); ok {
+			if m := deliveryBranch.FindStringSubmatch(r); m != nil {
+				return "T-" + m[1]
+			}
+		}
+	}
+	return ""
+}
+
+func (d *Dispatcher) deleteBranches(bs []string) error {
+	_, err := runGit(d.Root, append([]string{"push", "-q", d.Config.Coxswain.GitRemote, "--delete"}, bs...)...)
+	return err
 }
 
 func (d *Dispatcher) now() time.Time {

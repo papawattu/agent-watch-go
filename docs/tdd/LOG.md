@@ -2791,3 +2791,31 @@ The gap: when a remote task's Loop fails, D118 blocks the task. When the human u
   - **decode** survived until the Unknown-status case was added.
   - **stallwire** survived until TestDispatcherSettings was added.
 - **Removed:** resetting the missing count on a first dispatch was redundant, since the count already resets while a task isn't in progress.
+
+---
+
+## Cycle 30: deleting finished tasks' branches (D129)
+
+- **The request.** "yes add branch cleanup to aw". On 2026-12-06 the remote builder's runs left seven branches on GitHub: four `T-n-base` refs and three delivery branches. Deleting them by hand was refused by the session's permission check, so aw should own the clean-up of the branches it creates.
+- **D129:** a remote agent's branches on `git_remote` are deleted once their task is no longer open (closed, accepted or rejected) and has been so for `loop_retention`. Age counts from the task's last history event.
+  - **Which branches:** only the two names aw makes: `aw/<agent>/T-n-base`, and the delivery branches `aw/<agent>/<agent>-t-n-<round>-<hex uid>`. Both patterns are anchored. Anything else under the prefix, local agents' branches, and open tasks' branches are left alone.
+  - **How often:** the watcher lists with `git ls-remote --heads <git_remote> 'refs/heads/aw/*'` at most hourly, since it's a network call, and deletes in one `git push --delete`.
+  - **`aw loop purge`** does the same at once, whatever the age. `--dry-run` lists the branches as "would delete branch X".
+  - **Reporting:** the report line is "deleted finished task's branch X". A failure is mailed to the human once, as "couldn't clean up finished tasks' branches".
+  - **Not covered:** local copies (fetched for review) are kept. Deleting a branch closes any PR still open from it, which for a finished task is the clean-up wanted. The spec says so.
+
+### Tests
+- B1 TestCleanupBranches uses a real bare remote:
+  - a closed task's base and two delivery branches go;
+  - kept: an open task's branches, a task closed just now, a local agent's `T-n-base`, an unknown task's base, other names under the prefix (including `T-1-wip` and `<agent>-t-1-notes` of the closed task), and a non-aw branch;
+  - the hourly limit: a new branch 30m after a sweep waits, and 61m after goes; a sweep 59m ago blocks the next one.
+- B2 TestPurgeBranches covers the dry run, then the delete.
+- CLI coverage: TestLoopPurge and TestWatchCleansUpLoops gained a bare remote and check the output lines. TestRemoteDispatchReport checks the report field and the problem mail.
+
+### Results
+- **Red:** after the scaffold (`Result.Branches`, `Purge` returning `Purged`, the report fields), B1 and B2 went red on their assertions. The CLI tests then went red with no git remote, as expected.
+- **Mutants caught:** open, hourly, dryrun, result, nodelete, wire, print, report, mail.
+  - **age** didn't compile at first, and is caught once rewritten.
+  - **swept** survived while the test set the sweep time by hand.
+  - **baseanchor** and **deliveryanchor** survived until the kept list had branches with a task ID inside other names.
+  - **remoteonly** survived twice. First, the local branch wasn't a base name. Then the fixture's team had no `builder-1` at all: cox-builder-1 fills the builder slot. It's caught with the orchestrator's branch.

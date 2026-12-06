@@ -49,7 +49,8 @@ func (p *project) watcher(d Deps) *watch.Watcher {
 			disp := p.dispatcher(cx, d.Now)
 			w.Remote = func(ls []coxswain.Loop) watch.RemoteResult {
 				r := disp.Pass(ls)
-				return watch.RemoteResult{Dispatched: r.Dispatched, Moved: r.Moved, Deleted: r.Deleted, Redelivered: r.Redelivered, Problems: r.Problems}
+				return watch.RemoteResult{Dispatched: r.Dispatched, Moved: r.Moved, Deleted: r.Deleted, Redelivered: r.Redelivered,
+					Branches: r.Branches, Problems: r.Problems}
 			}
 		}
 	}
@@ -100,6 +101,10 @@ func printReport(w io.Writer, r watch.Report) {
 			fmt.Fprintf(w, "couldn't delete old Loop %s: %s\n", name, r.NotDispatched[id])
 			continue
 		}
+		if id == "branches" {
+			fmt.Fprintf(w, "couldn't clean up finished tasks' branches: %s\n", r.NotDispatched[id])
+			continue
+		}
 		fmt.Fprintf(w, "not dispatched %s: %s\n", id, r.NotDispatched[id])
 	}
 	for _, x := range r.Redelivered {
@@ -108,6 +113,9 @@ func printReport(w io.Writer, r watch.Report) {
 	}
 	for _, name := range r.LoopsDeleted {
 		fmt.Fprintf(w, "deleted old Loop %s\n", name)
+	}
+	for _, b := range r.BranchesDeleted {
+		fmt.Fprintf(w, "deleted finished task's branch %s\n", b)
 	}
 	if r.LoopsDown != "" {
 		fmt.Fprintf(w, "coxswain unreachable: %s\n", r.LoopsDown)

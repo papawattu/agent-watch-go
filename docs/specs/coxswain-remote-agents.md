@@ -73,6 +73,11 @@ The template `.aw/loops/<name>.yaml` is a Loop manifest with `{{.Goal}}`, `{{.Re
 ## Safety
 
 - **Pushing:** aw pushes only `aw/<agent>/T-n-base` refs, and only for dispatched tasks. It never pushes the integration branch or any branch it didn't create. The push goes to the remote the human named in `[coxswain] git_remote`.
+- **Deleting branches (D129):** once a task is closed, accepted or rejected, aw deletes its branches on `git_remote`. It waits `loop_retention` after the task's last change, looks at most once an hour, and acts only on a remote agent's names: `aw/<agent>/T-n-base` and the delivery branches `aw/<agent>/<agent>-t-n-<round>-<uid>`.
+  - Branches of open tasks, local agents' branches, and other names under `aw/<agent>/` are left alone.
+  - Deleting a branch closes any PR still open from it.
+  - Local copies fetched for review are kept.
+  - `aw loop purge` deletes these branches too, without waiting.
 - **Creating and approving:** aw creates Loops but never approves them (phase A, Principle 2).
 - **Deleting (D126):** aw deletes only its own Loops: ones labelled with this project and a remote agent. It deletes them only once they're finished, and only if a later round replaced them or their task is closed or gone.
   - The watcher waits `loop_retention` after a Loop's last activity, so its logs can still be read.
