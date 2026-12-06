@@ -101,6 +101,9 @@ type Coxswain struct {
 	LoopRetention Duration `toml:"loop_retention"`
 	// LoopStall is how long a remote task's Loop may make no progress before aw blocks the task (D127).
 	LoopStall Duration `toml:"loop_stall"`
+	// MaxRestarts is how many times a Loop's agent container may restart before aw pauses the
+	// Loop and blocks its task (D130).
+	MaxRestarts int `toml:"max_restarts"`
 }
 
 // LoopAlerts are the Loop events the watcher can mail about.
@@ -195,6 +198,9 @@ func Parse(data []byte, personas map[string]*persona.Persona) (*Config, error) {
 		}
 		if x.MaxLoops == 0 {
 			x.MaxLoops = 1
+		}
+		if x.MaxRestarts == 0 {
+			x.MaxRestarts = 3
 		}
 		if x.LoopStall.D == 0 {
 			x.LoopStall.D = 30 * time.Minute

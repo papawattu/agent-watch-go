@@ -43,6 +43,7 @@ template = "builder"        # .aw/loops/builder.yaml (optional; defaults below)
   - **Paused:** the human gets the phase A mail. The task stays `in-progress`.
   - **Stuck (D127):** a Loop in Pending, Planning or Implementing whose phase and token count haven't changed for `loop_stall` blocks its task. Unblocking deletes that Loop and runs a new round. If the Loop moves again first, unblocking leaves it running.
   - **Gone (D127):** an in-progress task whose Loop is missing from two polls in a row is blocked. Unblocking runs a new round.
+  - **Crash-looping (D130):** when a running Loop's agent container has restarted `max_restarts` times (from its sandbox pod, labelled `coxswain.io/loop`), aw pauses the Loop to stop the token burn and blocks the task with the last crash (e.g. OOMKilled, exit 137). Unblocking resumes the paused Loop, in a new sandbox pod with its restart count back at 0; the agent's workspace is kept. A Loop waiting on the human (AwaitingApproval) is never paused for restarts. A failed pod list is mailed to the human once. Needs the user's kubeconfig to `list pods` in the Loop namespaces.
   - **Delivery failed (D128):** aw re-runs the delivery once by itself (`kubectl-cox redeliver`). If the re-run fails too, the task is blocked, and unblocking re-runs the delivery again.
 - **D-B5 Review feedback forks** (Q5): `changes-requested` on a task owned by a coxswain agent creates a **new Loop** from the delivered branch:
   - `workspace.ref` = the delivery branch;
@@ -66,6 +67,7 @@ max_loops  = 1                     # per coxswain agent
 max_rounds = 2
 loop_retention = "24h"             # how long a finished Loop aw no longer needs is kept (D126)
 loop_stall = "30m"                 # how long a Loop may make no progress before its task is blocked (D127)
+max_restarts = 3                   # agent restarts before aw pauses the Loop and blocks its task (D130); 0 = off
 ```
 
 The template `.aw/loops/<name>.yaml` is a Loop manifest with `{{.Goal}}`, `{{.Ref}}`, `{{.Name}}` and the like. `aw init` writes a default one for agent, verify and policy settings. aw sets the fields in D-B3 and checks they survive rendering.

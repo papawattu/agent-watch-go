@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"agent-watch/internal/watch"
 )
 
 // coxEnv is a project with [coxswain] on context kc, namespace samples, and a fake cluster.
@@ -271,6 +273,16 @@ func TestWatchDispatches(t *testing.T) {
 		t.Fatalf("no kubectl create in %q", e.ran)
 	}
 
+	// K3 (D130): a task whose Loop is paused, once unblocked, resumes it.
+	e.run("", "task", "block", "T-1", "-m", "crash-looping")
+	e.run("", "task", "unblock", "T-1")
+	e.cluster["kubectl --context kc get loops.coxswain.wattu.com -n aw-cox -o json"] = []byte(`{"items":[{"metadata":{"name":"cox-builder-1-t-1-1","namespace":"aw-cox",
+		"labels":{"agent-watch/task":"T-1","agent-watch/agent":"cox-builder-1"}},"status":{"phase":"Paused","pausedFrom":"Implementing"}}]}`)
+	e.clk = e.clk.Add(time.Minute)
+	if out = e.run("", "watch", "--once"); !strings.Contains(out, "T-1: resumed its paused Loop cox-builder-1-t-1-1") {
+		t.Fatalf("resume: %s", out)
+	}
+
 	// R2 (D128): its delivery failed; the watcher re-runs it.
 	e.cluster["kubectl --context kc get loops.coxswain.wattu.com -n aw-cox -o json"] = []byte(`{"items":[{"metadata":{"name":"cox-builder-1-t-1-1","namespace":"aw-cox",
 		"labels":{"agent-watch/task":"T-1","agent-watch/agent":"cox-builder-1"}},
@@ -424,13 +436,32 @@ func TestDispatcherSettings(t *testing.T) {
 	os.WriteFile(filepath.Join(e.root, ".aw", "aw.toml"), []byte("[team]\norchestrator = 1\n"+
 		"[[agent]]\nname = \"cox-builder-1\"\npersona = \"builder\"\nruntime = \"coxswain\"\n"+
 		"[coxswain]\ncontext = \"kc\"\nnamespaces = [\"aw-cox\"]\nrepo = \"https://github.com/o/r.git\"\ngit_remote = \"cox\"\n"+
-		"loop_stall = \"45m\"\nloop_retention = \"3h\"\n"), 0o644)
+		"loop_stall = \"45m\"\nloop_retention = \"3h\"\nmax_restarts = 5\n"), 0o644)
 	d := e.deps("", &bytes.Buffer{}, &bytes.Buffer{}, "")
 	p, err := d.load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if disp := p.dispatcher(nil, d.Now); disp.Stall != 45*time.Minute || disp.Keep != 3*time.Hour {
-		t.Fatalf("stall %v, keep %v", disp.Stall, disp.Keep)
+	if disp := p.dispatcher(nil, d.Now); disp.Stall != 45*time.Minute || disp.Keep != 3*time.Hour || disp.MaxRestarts != 5 {
+		t.Fatalf("stall %v, keep %v, max restarts %d", disp.Stall, disp.Keep, disp.MaxRestarts)
+	}
+}
+
+// The watcher's lines for remote-agent events nothing else in a one-pass CLI run can produce:
+// a resumed Loop needs two passes (pause, then unblock), and a failed pod list a broken cluster.
+func TestPrintRemoteReport(t *testing.T) {
+	var b bytes.Buffer
+	printReport(&b, watch.Report{Resumed: []string{"T-4 cox-builder-1-t-4-1"},
+		NotDispatched: map[string]string{"restarts": "pods is forbidden", "branches": "git push: denied", "loop x-1": "forbidden", "T-2": "no template"}})
+	for _, want := range []string{
+		"T-4: resumed its paused Loop cox-builder-1-t-4-1",
+		"couldn't read remote agents' restarts: pods is forbidden",
+		"couldn't clean up finished tasks' branches: git push: denied",
+		"couldn't delete old Loop x-1: forbidden",
+		"not dispatched T-2: no template",
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("no %q in:\n%s", want, b.String())
+		}
 	}
 }

@@ -124,6 +124,7 @@ type Report struct {
 	LoopsDeleted    []string            // old Loops the dispatcher deleted (D126)
 	Redelivered     []string            // "T-n loop-name" per remote Loop whose failed delivery was re-run (D128)
 	BranchesDeleted []string            // finished tasks' branches deleted from git_remote (D129)
+	Resumed         []string            // "T-n loop-name" per paused remote Loop resumed on unblock (D130)
 	LoopsDown       string              // a new coxswain outage, reported once (D103)
 	Synced          map[string]string   // qa worktrees moved (the commit) or newly skipped ("skipped: why") (D90)
 	Scheduled       []string            // crashed, restart scheduled
@@ -1080,6 +1081,7 @@ type RemoteResult struct {
 	Dispatched, Moved, Deleted []string
 	Redelivered                []string          // "T-n loop-name" per failed delivery re-run (D128)
 	Branches                   []string          // finished tasks' branches deleted (D129)
+	Resumed                    []string          // "T-n loop-name" per paused Loop resumed on unblock (D130)
 	Problems                   map[string]string // by task ID, "loop <name>" for a Loop that couldn't be deleted, or "branches"
 }
 
@@ -1095,6 +1097,7 @@ func (w *Watcher) remote(st *state, ls []coxswain.Loop, r *Report) error {
 	r.LoopsDeleted = append(r.LoopsDeleted, rr.Deleted...)
 	r.Redelivered = append(r.Redelivered, rr.Redelivered...)
 	r.BranchesDeleted = append(r.BranchesDeleted, rr.Branches...)
+	r.Resumed = append(r.Resumed, rr.Resumed...)
 	r.NotDispatched = problems
 	var now []string
 	for _, id := range slices.Sorted(maps.Keys(problems)) {
@@ -1106,6 +1109,9 @@ func (w *Watcher) remote(st *state, ls []coxswain.Loop, r *Report) error {
 		subject, body := id+" not dispatched to coxswain", id+" couldn't be dispatched to its remote agent"
 		if name, ok := strings.CutPrefix(id, "loop "); ok { // D126: an old Loop that couldn't be deleted
 			subject, body = "couldn't delete old Loop "+name, "The watcher couldn't delete the old Loop "+name
+		}
+		if id == "restarts" { // D130
+			subject, body = "couldn't read remote agents' restarts", "The watcher couldn't list the Loops' sandbox pods, so it can't stop a crash-looping agent"
 		}
 		if id == "branches" { // D129
 			subject, body = "couldn't clean up finished tasks' branches", "The watcher couldn't list or delete finished tasks' branches on git_remote"

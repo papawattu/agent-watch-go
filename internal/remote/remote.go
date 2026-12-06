@@ -39,6 +39,7 @@ type Dispatcher struct {
 	Client              *coxswain.Client
 	Keep                time.Duration        // how long a finished Loop aw no longer needs is kept (D126); 0 = no cleanup
 	Stall               time.Duration        // how long a Loop may make no progress before its task is blocked (D127); 0 = never
+	MaxRestarts         int                  // agent restarts before aw pauses the Loop and blocks its task (D130); 0 = never
 	Now                 func() time.Time     // nil = time.Now
 	deleted             map[string]bool      // Loops already deleted, which coxswain may still list
 	progress            map[string]progress  // by Loop: when it last moved (D127)
@@ -68,6 +69,7 @@ type Result struct {
 	Deleted     []string // old Loops deleted (D126)
 	Redelivered []string // "T-n loop-name" per Loop whose failed delivery aw re-ran (D128)
 	Branches    []string // finished tasks' branches deleted from git_remote (D129)
+	Resumed     []string // "T-n loop-name" per paused Loop resumed when its task was unblocked (D130)
 	Problems    map[string]string
 }
 
@@ -85,6 +87,10 @@ func (d *Dispatcher) Pass(loops []coxswain.Loop) Result {
 	current := map[string]coxswain.Loop{} // agent/task -> the Loop of its highest round (D116)
 	now := d.now()
 	d.track(loops, now)
+	restarts, rerr := d.restarts(loops)
+	if rerr != nil {
+		res.Problems["restarts"] = rerr.Error()
+	}
 	for _, l := range loops {
 		a := l.Labels[coxswain.AgentLabel]
 		if a == "" {
@@ -148,6 +154,30 @@ func (d *Dispatcher) Pass(loops []coxswain.Loop) Result {
 			continue
 		case t.State == task.InProgress && has && l.Phase == "Failed":
 			kind, err = "blocked", d.failed(*a, t, l)
+		case t.State == task.InProgress && has && l.Phase == "Paused" && unblocked(t):
+			// D130: unblocking a task whose Loop is paused resumes it (a new sandbox pod).
+			if _, err := d.Tasks.Retry(a.Name, t.ID, func(*task.Task) error {
+				_, err := d.Client.Cox(l.Namespace, "resume", l.Name)
+				return err
+			}); err != nil {
+				res.Problems[t.ID] = fmt.Sprintf("resuming Loop %s: %v", l.Name, err)
+				continue
+			}
+			res.Resumed = append(res.Resumed, t.ID+" "+l.Name)
+			continue
+		case t.State == task.InProgress && has && stallPhases[l.Phase] && d.MaxRestarts > 0 && restarts[l.Name].Count >= d.MaxRestarts:
+			// D130: a crash-looping agent burns tokens on every restart: pause it, then block.
+			r := restarts[l.Name]
+			if _, err := d.Client.Cox(l.Namespace, "pause", l.Name); err != nil {
+				res.Problems[t.ID] = fmt.Sprintf("pausing crash-looping Loop %s: %v", l.Name, err)
+				continue
+			}
+			how := r.Reason
+			if how == "" {
+				how = "exited"
+			}
+			kind, err = "blocked", d.block(*a, t, fmt.Sprintf("its coxswain Loop %s's agent has restarted %d times (last: %s (exit %d)), so aw paused the Loop. "+
+				"Look at it with `aw loop logs %s`. Unblocking %s resumes it, in a new sandbox.", l.Name, r.Count, how, r.ExitCode, l.Name, t.ID))
 		case gone:
 			last := strings.ToLower(fmt.Sprintf("%s-%s-%d", a.Name, t.ID, n))
 			kind, err = "blocked", d.block(*a, t, fmt.Sprintf("its coxswain Loop %s is gone from the cluster: something deleted it before it finished. "+
@@ -322,6 +352,32 @@ func (d *Dispatcher) now() time.Time {
 		return d.Now()
 	}
 	return time.Now()
+}
+
+// restarts lists the agent restarts of the namespaces where a remote agent's Loop is running
+// (D130). A failed list is reported; the next poll tries again.
+func (d *Dispatcher) restarts(loops []coxswain.Loop) (map[string]coxswain.Restart, error) {
+	out := map[string]coxswain.Restart{}
+	if d.MaxRestarts <= 0 {
+		return out, nil
+	}
+	var errs []error
+	seen := map[string]bool{}
+	for _, l := range loops {
+		if l.Labels[coxswain.AgentLabel] == "" || !stallPhases[l.Phase] || seen[l.Namespace] {
+			continue
+		}
+		seen[l.Namespace] = true
+		rs, err := d.Client.AgentRestarts(l.Namespace)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for k, v := range rs {
+			out[k] = v
+		}
+	}
+	return out, errors.Join(errs...)
 }
 
 // track notes when each Loop last moved: a change of phase or tokens (D127).

@@ -174,3 +174,28 @@ func TestAgentStatus(t *testing.T) {
 		}
 	}
 }
+
+// K2 (D130): the agent containers' restarts and last termination, by Loop, from one pod list.
+func TestAgentRestarts(t *testing.T) {
+	argv := "kubectl --context kc -n ns get pods -l app.kubernetes.io/component=agent,coxswain.io/loop -o json"
+	f := &fakeRun{out: map[string][]byte{argv: []byte(`{"items":[
+		{"metadata":{"labels":{"coxswain.io/loop":"a"}},"status":{"containerStatuses":[
+			{"name":"agent","restartCount":6,"lastState":{"terminated":{"reason":"OOMKilled","exitCode":137}}},
+			{"name":"fence","restartCount":9,"lastState":{"terminated":{"reason":"Error","exitCode":1}}}]}},
+		{"metadata":{"labels":{"coxswain.io/loop":"b"}},"status":{"containerStatuses":[{"name":"agent","restartCount":0,"lastState":{}}]}}]}`)}}
+	c := &Client{Context: "kc", KubectlBin: "kubectl", CoxBin: "kubectl-cox", Run: f}
+	got, err := c.AgentRestarts("ns")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := got["a"]; a.Count != 6 || a.Reason != "OOMKilled" || a.ExitCode != 137 {
+		t.Fatalf("a: %+v", a)
+	}
+	if b, ok := got["b"]; !ok || b.Count != 0 || b.Reason != "" {
+		t.Fatalf("b: %+v %v", b, ok)
+	}
+	f.err = errors.New("forbidden")
+	if _, err := c.AgentRestarts("ns"); err == nil {
+		t.Fatal("a failed list is an error")
+	}
+}

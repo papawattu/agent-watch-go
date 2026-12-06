@@ -50,7 +50,7 @@ func (p *project) watcher(d Deps) *watch.Watcher {
 			w.Remote = func(ls []coxswain.Loop) watch.RemoteResult {
 				r := disp.Pass(ls)
 				return watch.RemoteResult{Dispatched: r.Dispatched, Moved: r.Moved, Deleted: r.Deleted, Redelivered: r.Redelivered,
-					Branches: r.Branches, Problems: r.Problems}
+					Branches: r.Branches, Resumed: r.Resumed, Problems: r.Problems}
 			}
 		}
 	}
@@ -105,6 +105,10 @@ func printReport(w io.Writer, r watch.Report) {
 			fmt.Fprintf(w, "couldn't clean up finished tasks' branches: %s\n", r.NotDispatched[id])
 			continue
 		}
+		if id == "restarts" {
+			fmt.Fprintf(w, "couldn't read remote agents' restarts: %s\n", r.NotDispatched[id])
+			continue
+		}
 		fmt.Fprintf(w, "not dispatched %s: %s\n", id, r.NotDispatched[id])
 	}
 	for _, x := range r.Redelivered {
@@ -113,6 +117,10 @@ func printReport(w io.Writer, r watch.Report) {
 	}
 	for _, name := range r.LoopsDeleted {
 		fmt.Fprintf(w, "deleted old Loop %s\n", name)
+	}
+	for _, x := range r.Resumed {
+		id, loop, _ := strings.Cut(x, " ")
+		fmt.Fprintf(w, "%s: resumed its paused Loop %s\n", id, loop)
 	}
 	for _, b := range r.BranchesDeleted {
 		fmt.Fprintf(w, "deleted finished task's branch %s\n", b)
@@ -219,7 +227,8 @@ func watchCmd(d Deps) *cobra.Command {
 func (p *project) dispatcher(cx *coxswain.Client, now func() time.Time) *remote.Dispatcher {
 	return &remote.Dispatcher{Config: p.Config, Root: p.Root, Home: p.Home, Project: p.Config.Settings.Project,
 		Tasks: p.Tasks, Mail: p.Store, ReportTo: p.holders("task.manage"), Client: cx,
-		Keep: p.Config.Coxswain.LoopRetention.D, Stall: p.Config.Coxswain.LoopStall.D, Now: now}
+		Keep: p.Config.Coxswain.LoopRetention.D, Stall: p.Config.Coxswain.LoopStall.D,
+		MaxRestarts: p.Config.Coxswain.MaxRestarts, Now: now}
 }
 
 // hasRemote reports whether any agent runs on coxswain.

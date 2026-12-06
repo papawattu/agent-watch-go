@@ -235,6 +235,59 @@ func (c *Client) Create(ns, path string) ([]byte, error) {
 	return c.Run.Run([]string{c.KubectlBin, "--context", c.Context, "-n", ns, "create", "-f", path})
 }
 
+// Restart is a Loop's agent container's restart count and how its last run ended (D130).
+type Restart struct {
+	Count    int
+	Reason   string // e.g. OOMKilled, Error
+	ExitCode int
+}
+
+// AgentRestarts lists the agent containers of the Loops' sandbox pods in a namespace, by Loop.
+func (c *Client) AgentRestarts(ns string) (map[string]Restart, error) {
+	raw, err := c.Run.Run([]string{c.KubectlBin, "--context", c.Context, "-n", ns, "get", "pods",
+		"-l", "app.kubernetes.io/component=agent," + loopLabel, "-o", "json"})
+	if err != nil {
+		return nil, fmt.Errorf("coxswain (%s): %w", c.Context, err)
+	}
+	var w struct {
+		Items []struct {
+			Metadata struct{ Labels map[string]string }
+			Status   struct {
+				ContainerStatuses []struct {
+					Name         string
+					RestartCount int
+					LastState    struct {
+						Terminated *struct {
+							Reason   string
+							ExitCode int
+						}
+					}
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return nil, fmt.Errorf("decoding pods: %w", err)
+	}
+	out := map[string]Restart{}
+	for _, it := range w.Items {
+		for _, cs := range it.Status.ContainerStatuses {
+			if cs.Name != "agent" {
+				continue
+			}
+			r := Restart{Count: cs.RestartCount}
+			if t := cs.LastState.Terminated; t != nil {
+				r.Reason, r.ExitCode = t.Reason, t.ExitCode
+			}
+			out[it.Metadata.Labels[loopLabel]] = r
+		}
+	}
+	return out, nil
+}
+
+// loopLabel is the label coxswain puts on a Loop's pods, valued with the Loop's name.
+const loopLabel = "coxswain.io/loop"
+
 // Delete deletes a Loop without waiting for coxswain to clean up after it (D126).
 func (c *Client) Delete(ns, name string) error {
 	if err := ValidName(name); err != nil {

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +43,8 @@ type fx struct {
 	ran        [][]string
 	failCreate bool
 	clk        time.Time
+	out        map[string][]byte // canned stdout by argv
+	failPods   bool
 }
 
 func git(t *testing.T, dir string, args ...string) string {
@@ -58,6 +61,12 @@ func git(t *testing.T, dir string, args ...string) string {
 
 func (f *fx) Run(argv []string) ([]byte, error) {
 	f.ran = append(f.ran, argv)
+	if f.failPods && strings.Contains(strings.Join(argv, " "), " get pods ") {
+		return nil, os.ErrPermission
+	}
+	if out, ok := f.out[strings.Join(argv, " ")]; ok {
+		return out, nil
+	}
 	if f.failCreate && len(argv) > 5 && argv[5] == "create" {
 		return nil, os.ErrPermission
 	}
@@ -852,5 +861,100 @@ func TestPurgeBranches(t *testing.T) {
 	if got, err = f.d.Purge(nil, false, false); err != nil || strings.Join(got.Branches, ",") != "aw/cox-builder-1/T-1-base" ||
 		len(f.remoteBranches()) != 0 {
 		t.Fatalf("purge: %+v %v %q", got, err, f.remoteBranches())
+	}
+}
+
+const podsArgv = "kubectl --context kc -n aw-cox get pods -l app.kubernetes.io/component=agent,coxswain.io/loop -o json"
+
+func pods(loop string, restarts int, reason string, code int) []byte {
+	return []byte(`{"items":[{"metadata":{"labels":{"coxswain.io/loop":"` + loop + `"}},"status":{"containerStatuses":[
+		{"name":"agent","restartCount":` + strconv.Itoa(restarts) + `,"lastState":{"terminated":{"reason":"` + reason + `","exitCode":` + strconv.Itoa(code) + `}}}]}}]}`)
+}
+
+// K1 (D130): a Loop whose agent restarts max_restarts times is paused and its task blocked,
+// with the last crash; unblocking resumes the Loop, once.
+func TestCrashLoop(t *testing.T) {
+	f := setup(t, true)
+	f.d.MaxRestarts = 3
+	f.d.Now = func() time.Time { return f.clk }
+	f.out = map[string][]byte{}
+	f.task("Add a flag", "", "cox-builder-1")
+	f.d.Pass(nil)
+	l := active("cox-builder-1-t-1-1", "cox-builder-1", "T-1", "Implementing")
+	f.out[podsArgv] = pods("cox-builder-1-t-1-1", 2, "OOMKilled", 137)
+	if res := f.d.Pass([]coxswain.Loop{l}); len(res.Moved) != 0 {
+		t.Fatalf("2 restarts: %+v", res)
+	}
+	f.out[podsArgv] = pods("cox-builder-1-t-1-1", 3, "OOMKilled", 137)
+	res := f.d.Pass([]coxswain.Loop{l})
+	count := func(verb string) (n int) {
+		for _, a := range f.ran {
+			if strings.Join(a, " ") == "kubectl-cox --context kc -n aw-cox "+verb+" cox-builder-1-t-1-1" {
+				n++
+			}
+		}
+		return n
+	}
+	if strings.Join(res.Moved, ",") != "T-1 blocked" || f.state("T-1").State != task.Blocked || count("pause") != 1 {
+		t.Fatalf("3 restarts: %+v, %s, pauses %d", res, f.state("T-1").State, count("pause"))
+	}
+	ms := f.inbox("orchestrator", "blocked")
+	if len(ms) != 1 || !strings.Contains(ms[0].Body, "restarted 3 times") || !strings.Contains(ms[0].Body, "OOMKilled (exit 137)") ||
+		!strings.Contains(ms[0].Body, "Unblocking T-1 resumes it") {
+		t.Fatalf("mail: %+v", ms)
+	}
+	// coxswain pauses it; unblocking resumes it, once.
+	l.Phase = "Paused"
+	if res = f.d.Pass([]coxswain.Loop{l}); len(res.Moved)+len(res.Resumed) != 0 || count("resume") != 0 {
+		t.Fatalf("paused, still blocked: %+v", res)
+	}
+	f.d.Tasks.Unblock(task.Human, "T-1")
+	if res = f.d.Pass([]coxswain.Loop{l}); strings.Join(res.Resumed, ",") != "T-1 cox-builder-1-t-1-1" || count("resume") != 1 ||
+		f.state("T-1").State != task.InProgress {
+		t.Fatalf("unblock: %+v", res)
+	}
+	if res = f.d.Pass([]coxswain.Loop{l}); len(res.Resumed) != 0 || count("resume") != 1 {
+		t.Fatalf("resumed twice: %+v", res)
+	}
+	// Resumed, it runs in a new pod: its restarts start again from 0.
+	l.Phase = "Implementing"
+	f.out[podsArgv] = pods("cox-builder-1-t-1-1", 0, "", 0)
+	if res = f.d.Pass([]coxswain.Loop{l}); len(res.Moved) != 0 || count("pause") != 1 {
+		t.Fatalf("after resuming: %+v", res)
+	}
+
+	// A pod list that fails is reported.
+	delete(f.out, podsArgv)
+	f.failPods = true
+	if res = f.d.Pass([]coxswain.Loop{l}); !strings.Contains(res.Problems["restarts"], "permission denied") {
+		t.Fatalf("failed list: %+v", res)
+	}
+
+	// A Loop waiting on the human isn't crash-looping, whatever its pod's count from planning.
+	h := setup(t, true)
+	h.d.MaxRestarts = 3
+	h.out = map[string][]byte{podsArgv: []byte(`{"items":[
+		{"metadata":{"labels":{"coxswain.io/loop":"cox-builder-1-t-1-1"}},"status":{"containerStatuses":[{"name":"agent","restartCount":5}]}},
+		{"metadata":{"labels":{"coxswain.io/loop":"cox-builder-1-t-2-1"}},"status":{"containerStatuses":[{"name":"agent","restartCount":0}]}}]}`)}
+	h.task("one", "", "cox-builder-1")
+	h.task("two", "", "cox-builder-1")
+	h.d.Config.Coxswain.MaxLoops = 2
+	h.d.Pass(nil)
+	waits := []coxswain.Loop{active("cox-builder-1-t-1-1", "cox-builder-1", "T-1", "AwaitingApproval"),
+		active("cox-builder-1-t-2-1", "cox-builder-1", "T-2", "Implementing")}
+	if res := h.d.Pass(waits); len(res.Moved) != 0 {
+		t.Fatalf("paused a Loop awaiting approval: %+v", res)
+	}
+
+	// With no remote Loop running, the pods aren't listed.
+	g := setup(t, true)
+	g.d.MaxRestarts = 3
+	g.task("Add a flag", "", "cox-builder-1")
+	g.d.Pass(nil)
+	g.d.Pass([]coxswain.Loop{active("cox-builder-1-t-1-1", "cox-builder-1", "T-1", "AwaitingApproval")})
+	for _, a := range g.ran {
+		if strings.Contains(strings.Join(a, " "), "get pods") {
+			t.Fatalf("listed pods with nothing running: %q", a)
+		}
 	}
 }

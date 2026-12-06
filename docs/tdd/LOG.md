@@ -2819,3 +2819,27 @@ The gap: when a remote task's Loop fails, D118 blocks the task. When the human u
   - **swept** survived while the test set the sweep time by hand.
   - **baseanchor** and **deliveryanchor** survived until the kept list had branches with a task ID inside other names.
   - **remoteonly** survived twice. First, the local branch wasn't a base name. Then the fixture's team had no `builder-1` at all: cox-builder-1 fills the builder slot. It's caught with the orchestrator's branch.
+
+---
+
+## Cycle 31: pausing crash-looping Loops (D130)
+
+- **The request.** "yes add the restart cap to aw". On 2026-12-06 T-24's Loop OOMKilled six times in 25 minutes, using 4.5M tokens. D127 didn't fire, because each restart's tokens count as progress.
+- **D130:** when a remote task's Loop is running (Pending, Planning or Implementing) and its agent container has restarted `max_restarts` times (default 3; 0 turns it off), aw:
+  - pauses the Loop (`kubectl-cox pause`), which removes the sandbox pod and stops the burn but keeps the workspace;
+  - blocks the task with the count and the last termination (reason and exit code), and says how to look and that unblocking resumes.
+  - **Unblocking** a task whose Loop is Paused resumes it, once (`kubectl-cox resume`). The new pod starts at 0 restarts. This also covers a Loop the human paused by hand.
+  - **Where the count comes from:** one `kubectl get pods -l app.kubernetes.io/component=agent,coxswain.io/loop -o json` per namespace with a running remote Loop, read from the `agent` container only. Nothing is listed when no remote Loop is running.
+  - **A failed list** is reported as the "restarts" problem and mailed once ("couldn't read remote agents' restarts"), so the cap can't switch itself off silently.
+  - **Why pause rather than delete:** the agent's work so far survives, and today's fix (removing a network policy) was applied to the live Loop before resuming.
+
+### Tests
+- K1 TestCrashLoop: 2 restarts do nothing; at 3, one pause, the task blocked, and the mail carries "restarted 3 times", "OOMKilled (exit 137)" and "Unblocking T-1 resumes it". Paused and still blocked does nothing. Unblocked, one resume and the task stays in progress; the next pass doesn't resume again; once running with 0 restarts, it isn't paused again. A failed pod list is a problem. A Loop in AwaitingApproval with 5 restarts isn't paused. No pods are listed when nothing is running.
+- K2 TestAgentRestarts decodes counts and the last termination, from the agent container only, and returns a failed list as an error.
+- CLI and wiring: TestPrintRemoteReport (the new report lines), TestWatchDispatches (a resume through `aw watch --once`), TestDispatcherSettings, TestCoxswainSettings and TestRemoteDispatchReport (the report field and the problem mail).
+
+### Results
+- **Red:** after the scaffold (`Restart`, `AgentRestarts` returning nil, the `MaxRestarts` and `Resumed` fields), K1 and K2 went red on their assertions.
+- **Mutants caught:** boundary, pause, unblockonly, onlyrunning, report, lastterm, wire, print, default, watchreport, mail, resumedlist.
+  - **phasecheck**, **agentonly** and **wireresumed** survived the first tests. They're caught by the AwaitingApproval case, by putting the other container after the agent one, and by the CLI resume check.
+  - **retryevent** and **doubleretry** didn't compile, so they prove nothing.
