@@ -2623,3 +2623,13 @@ Spec D-B3. Target: the homelab cluster (context `default`, namespace `aw-coxswai
 - **D120 (a separate commit, 388572a):** the user hit `l` on a Verifying Loop and got a kubectl NotFound for the sandbox pod.
   - `l` now follows the phase: agent, then verify (Verifying), then deliver (Succeeded).
   - A NotFound is explained ("the agent pod is gone: the Loop is …").
+
+---
+
+## TUI fix (user report): killing an agent gave no feedback (D121)
+- **The report.** After `y` on "Kill builder-1?", the TUI showed nothing until the kill finished. A graceful stop can take seconds, so it looked as if nothing happened.
+- **D121:** answering yes shows "Killing builder-1…" on the crumbs line until the action reports. The result's flash ("killed builder-1", or the error) then replaces it.
+  - Bulk questions read "Killing 2 agents (a, b)…".
+  - Other questions use their own wording with "…" in place of "?".
+- **The test:** TestActionInProgress went red on "Killing builder-1…". It checks the line is still there an hour later, so it isn't a timed flash, and that it's gone once the result arrives.
+- **Mutants:** show, clear and set are all caught.

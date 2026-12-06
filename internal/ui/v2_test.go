@@ -206,3 +206,22 @@ func TestAgentTasks(t *testing.T) {
 	h.keys("jt")
 	h.has("Tasks(orchestrator)[0]", "orchestrator has no tasks", "esc goes back")
 }
+
+// Confirming a kill or restart shows that it's under way until the result replaces it (D121).
+func TestActionInProgress(t *testing.T) {
+	h := newH(t, 120, 30)
+	h.cmd("agents")
+	h.send(tea.KeyMsg{Type: tea.KeyCtrlD})
+	h.has("Kill builder-1?")
+	_, cmd := h.a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	h.has("Killing builder-1…")
+	h.a.opts.Now = func() time.Time { return t0.Add(time.Hour) } // a slow kill outlasts a flash
+	h.has("Killing builder-1…")
+	h.a.opts.Now = func() time.Time { return t0 }
+	h.run(cmd)
+	h.has("killed builder-1")
+	h.lacks("Killing builder-1…")
+	h.keys("r")
+	h.keys("y")
+	h.has("restarted builder-1")
+}

@@ -306,6 +306,7 @@ func (a *App) askBulk(v *tableView, r row, verb, done string, f func(string) err
 		return nil
 	}, msg)
 	a.onYes = func() { v.marked = nil; v.recompute(a) }
+	a.doingNext = ing(verb) + strings.TrimPrefix(q[:len(q)-1], verb) + "…"
 }
 
 // body renders the header and the visible rows into w×h cells.
@@ -774,4 +775,12 @@ func init() {
 
 func describeTask(a *App, _ *tableView, r row) tea.Cmd {
 	return a.push(newDescribe("task", r.key))
+}
+
+// ing is a verb's -ing form for the in-progress line: Kill → Killing, Restart → Restarting.
+func ing(verb string) string {
+	if strings.HasSuffix(verb, "e") {
+		return verb[:len(verb)-1] + "ing"
+	}
+	return verb + "ing"
 }

@@ -71,8 +71,11 @@ type App struct {
 	action   func() error
 	done     string
 	onYes    func() // runs on the UI goroutine when the question is answered yes (D84)
-	sel      int    // the highlighted : suggestion (D93)
-	selMoved bool   // the user chose one with the arrows
+	// doing is shown on the crumbs line from y until the action reports (D121); doingNext is
+	// what the pending question will show, "" for its own wording.
+	doing, doingNext string
+	sel              int  // the highlighted : suggestion (D93)
+	selMoved         bool // the user chose one with the arrows
 
 	flash    string
 	flashBad bool
@@ -213,7 +216,7 @@ func act(done string, f func() error) tea.Cmd {
 }
 
 func (a *App) ask(question string, action func() error, done string) {
-	a.mode, a.question, a.action, a.done, a.onYes = confirming, question, action, done, nil
+	a.mode, a.question, a.action, a.done, a.onYes, a.doingNext = confirming, question, action, done, nil, ""
 }
 
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -252,6 +255,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.setFlash(m.done, false)
 		return a, a.load()
 	case actionMsg:
+		a.doing = ""
 		if m.err != nil {
 			a.flashError(m.err.Error())
 		} else {
@@ -300,6 +304,10 @@ func (a *App) keyMsg(k tea.KeyMsg) tea.Cmd {
 		case "y", "Y":
 			a.mode = normal
 			action, done := a.action, a.done
+			a.doing = a.doingNext
+			if a.doing == "" {
+				a.doing = strings.TrimSuffix(a.question, "?") + "…"
+			}
 			if a.onYes != nil {
 				a.onYes()
 				a.onYes = nil
@@ -850,7 +858,9 @@ func (a *App) footer() string {
 	}
 	left := " " + strings.Join(cs, " > ")
 	right := ""
-	if a.flash != "" && a.now().Sub(a.flashAt) < flashFor {
+	if a.doing != "" { // D121: an action under way, however long it takes
+		right = flashStyle.Render(a.doing) + " "
+	} else if a.flash != "" && a.now().Sub(a.flashAt) < flashFor {
 		st := flashStyle
 		if a.flashBad {
 			st = flashErr
