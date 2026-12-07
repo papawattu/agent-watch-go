@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -29,6 +30,9 @@ import (
 
 // tuiBackend is the real ui.Backend, built on the loaded project (D21).
 type tuiBackend struct {
+	// mu serializes Load and PlanFile: the UI runs them on command goroutines that can
+	// overlap (a tick while a slow load is still going), and they share the caches below.
+	mu    sync.Mutex
 	d     Deps
 	p     *project
 	plans *plan.Scanner // kept, so its mtime cache spans refreshes (D64)
@@ -91,6 +95,8 @@ func (b *tuiBackend) boxes() []string {
 }
 
 func (b *tuiBackend) Load() (ui.Snapshot, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.reload()
 	p := b.p
 	s := ui.Snapshot{Project: p.Config.Settings.Project, WatcherUp: p.Tmux.HasSession(tmux.WatcherSession), ConfigErr: b.cfgErr}
@@ -452,6 +458,8 @@ func (b *tuiBackend) PlanTask(name, id string) error {
 
 // PlanFile reads a plan by its path relative to the project root; only listed plans are read.
 func (b *tuiBackend) PlanFile(rel string) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	ps, err := b.plans.Scan()
 	if err != nil {
 		return "", err

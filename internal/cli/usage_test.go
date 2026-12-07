@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -101,6 +102,26 @@ func TestTUIBackendTurns(t *testing.T) {
 	read := b.usage.BytesRead
 	if s, _ = b.Load(); len(s.Turns) != 4 || b.usage.BytesRead != read {
 		t.Fatalf("second load: %d turns, %d more bytes", len(s.Turns), b.usage.BytesRead-read)
+	}
+}
+
+// The TUI runs loads on overlapping goroutines (a tick during a slow load); they share the
+// backend's caches, so they must not race (crashed with "concurrent map writes" in usage).
+func TestTUIBackendConcurrentLoads(t *testing.T) {
+	e := usageEnv(t)
+	b, err := newTUIBackend(e.deps("", &bytes.Buffer{}, &bytes.Buffer{}, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(2)
+		go func() { defer wg.Done(); b.Load() }()
+		go func() { defer wg.Done(); b.PlanFile("none.md") }()
+	}
+	wg.Wait()
+	if s, err := b.Load(); err != nil || len(s.Turns) != 4 {
+		t.Fatalf("after concurrent loads: %d turns, %v", len(s.Turns), err)
 	}
 }
 
