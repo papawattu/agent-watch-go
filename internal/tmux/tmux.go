@@ -191,3 +191,21 @@ func (c *Client) Kill(name string) error {
 	_, err := c.run("kill-session", "-t", "="+name)
 	return err
 }
+
+// ServerPID is the pid of the server that owns the socket; 0 if none is running (D132).
+func (c *Client) ServerPID() (int, error) {
+	out, err := c.run("display-message", "-p", "#{pid}")
+	if err != nil {
+		if msg := err.Error(); strings.Contains(msg, "no server running") || strings.Contains(msg, "error connecting") {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(out))
+}
+
+// SocketPath is the socket's file path, as tmux resolves -L (D132).
+func (c *Client) SocketPath() (string, error) {
+	out, err := c.run("display-message", "-p", "#{socket_path}")
+	return strings.TrimSpace(out), err
+}

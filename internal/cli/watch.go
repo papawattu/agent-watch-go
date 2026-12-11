@@ -196,6 +196,9 @@ func printReport(w io.Writer, r watch.Report) {
 	for _, a := range r.Burning {
 		fmt.Fprintf(w, "BURNING %s (human notified)\n", a)
 	}
+	if r.State != "" { // D132
+		fmt.Fprintf(w, "state: %s\n", r.State)
+	}
 	if r.WakeLogErr != "" {
 		fmt.Fprintf(w, "wake log: %s\n", r.WakeLogErr)
 	}
@@ -263,6 +266,11 @@ func watchCmd(d Deps) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			lock, err := watch.TakeLock(watchLockPath(p.Home)) // D132: one watcher per project
+			if err != nil {
+				return err
+			}
+			defer lock.Unlock()
 			w := p.watcher(d)
 			out := cmd.OutOrStdout()
 			for {

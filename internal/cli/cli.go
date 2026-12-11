@@ -2,6 +2,11 @@
 package cli
 
 import (
+	"syscall"
+
+	"agent-watch/internal/fsutil"
+	"agent-watch/internal/procs"
+
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -41,6 +46,9 @@ type Deps struct {
 	RunTUI         func(m tea.Model) error             // runs the TUI program; nil means a real full-screen one
 	LookPath       func(program string) error          // finds an agent CLI (D28); nil means the real PATH lookup
 	Run            func(argv []string) ([]byte, error) // runs kubectl and kubectl-cox (D94); nil means the real ones
+	// D132: the doctor's view of the machine. Procs nil = no process scan; Signal nil = --fix can't stop anything.
+	Procs  func() ([]procs.Proc, error)
+	Signal func(pid int, sig syscall.Signal) error
 }
 
 // NewRoot builds the aw command tree.
@@ -55,7 +63,7 @@ func NewRoot(d Deps) *cobra.Command {
 	root.AddCommand(
 		initCmd(d),
 		upCmd(d), downCmd(d), restartCmd(d), whoCmd(d), attachCmd(d), statusCmd(d),
-		promptCmd(d), peekCmd(d), watchCmd(d),
+		promptCmd(d), peekCmd(d), watchCmd(d), doctorCmd(d),
 		mailCmd(d), taskCmd(d), reviewCmd(d), mergeCmd(d), checkCmd(d), tuiCmd(d), planCmd(d), backlogCmd(d), usageCmd(d), loopCmd(d),
 	)
 	return root
@@ -168,13 +176,4 @@ func (d Deps) me(p *project) (string, error) {
 	return a, nil
 }
 
-func writeAtomic(path string, b []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
+func writeAtomic(path string, b []byte) error { return fsutil.WriteAtomic(path, b, 0o644) } // D132

@@ -44,7 +44,13 @@ type tuiBackend struct {
 	// aw.toml's mtime when p was loaded, and why a later edit failed to load (D114).
 	cfgMod time.Time
 	cfgErr string
+	// The doctor's findings, re-checked at most every doctorEvery (D132).
+	problems   []string
+	problemsAt time.Time
 }
+
+// doctorEvery: the doctor reads /proc, so the TUI doesn't run it on every refresh (D132).
+const doctorEvery = 5 * time.Second
 
 // newTUIBackend loads the project once; the TUI then reads it through the backend.
 func newTUIBackend(d Deps) (*tuiBackend, error) {
@@ -117,18 +123,23 @@ func (b *tuiBackend) Load() (ui.Snapshot, error) {
 	s.BurnAlert = p.Config.Settings.BurnAlert
 	s.Personas = personaRows(p)
 	b.loadLoops(&s)
+	now := b.d.Now()
+	if b.problemsAt.IsZero() || now.Sub(b.problemsAt) >= doctorEvery {
+		b.problems, b.problemsAt = p.problems(b.d), now
+	}
+	s.Problems = b.problems
+	// D132: a damaged watcher state costs the nudge and alert columns, not the agent list.
 	if s.Nudges, err = b.nudgeRows(); err != nil {
-		return s, err
+		s.Problems = append(s.Problems, "nudges not shown: "+err.Error())
 	}
 	sts, err := p.Manager.Status()
 	if err != nil {
 		return s, err
 	}
 	alerts, err := watch.Alerts(p.watcherState())
-	if err != nil {
-		return s, err
+	if err != nil && s.Nudges != nil {
+		s.Problems = append(s.Problems, "alerts not shown: "+err.Error())
 	}
-	now := b.d.Now()
 	for _, st := range sts {
 		r := ui.AgentRow{Name: st.Agent, Persona: st.Persona, State: string(st.State), ExitStatus: st.ExitStatus,
 			Activity: st.Activity, Status: p.Manager.HookStatus(st.Agent), Task: currentTask(tasks, st.Agent)}

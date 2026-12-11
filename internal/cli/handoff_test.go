@@ -79,3 +79,12 @@ func TestPrintHandoff(t *testing.T) {
 		}
 	}
 }
+
+// D132: the watcher prints a state file it repaired.
+func TestPrintState(t *testing.T) {
+	var b bytes.Buffer
+	printReport(&b, watch.Report{State: "repaired watcher.json: dropped trailing data after the state"})
+	if want := "state: repaired watcher.json"; !strings.Contains(b.String(), want) {
+		t.Errorf("no %q in:\n%s", want, b.String())
+	}
+}

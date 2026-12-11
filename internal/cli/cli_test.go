@@ -7,11 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"agent-watch/internal/procs"
 	"agent-watch/internal/tmux"
 	"agent-watch/internal/tmux/tmuxtest"
 )
@@ -29,6 +31,8 @@ type env struct {
 	cluster    map[string][]byte
 	clusterErr error
 	ran        [][]string
+	procs      []procs.Proc // D132: the processes the doctor sees; nil = no scan
+	signalled  []int
 }
 
 func newEnv(t *testing.T) *env {
@@ -66,6 +70,8 @@ func (e *env) deps(as string, out, errb *bytes.Buffer, stdin string) Deps {
 		Now:    func() time.Time { e.clk = e.clk.Add(time.Second); return e.clk },
 		AwBin:  "/bin/aw",
 		RunTUI: func(m tea.Model) error { e.tuis = append(e.tuis, m); return nil },
+		Procs:  func() ([]procs.Proc, error) { return e.procs, nil },
+		Signal: func(pid int, _ syscall.Signal) error { e.signalled = append(e.signalled, pid); return nil },
 		Run: func(argv []string) ([]byte, error) {
 			e.ran = append(e.ran, argv)
 			if e.clusterErr != nil {

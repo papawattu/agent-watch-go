@@ -207,12 +207,22 @@ func whoCmd(d Deps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			alerts, err := watch.Alerts(p.watcherState())
-			if err != nil {
-				return err
-			}
+			alerts, alertErr := watch.Alerts(p.watcherState()) // D132: a damaged state costs the alerts, not the list
 			now := d.Now()
 			remote := remoteStatuses(d, p)
+			defer func() {
+				warn := cmd.ErrOrStderr()
+				if alertErr != nil {
+					fmt.Fprintf(warn, "warning: no alerts shown: %v\n", alertErr)
+				}
+				ps := p.problems(d)
+				for _, l := range ps {
+					fmt.Fprintf(warn, "warning: %s\n", l)
+				}
+				if len(ps) > 0 {
+					fmt.Fprintln(warn, "warning: run `aw doctor` for details and `aw doctor --fix` to clean up")
+				}
+			}()
 			rows := []whoRow{}
 			for _, s := range sts {
 				unread, _ := p.Store.List(s.Agent, true)

@@ -741,6 +741,9 @@ func (a *App) header() []string {
 	if !a.snap.WatcherUp {
 		watcher = "down"
 	}
+	if n := len(a.snap.Problems); n > 0 { // D132: aw doctor has findings
+		watcher = flashErr.Render(strconv.Itoa(n) + "!")
+	}
 	left := []string{
 		labelStyle.Render(" Project: ") + dash(a.snap.Project),
 		labelStyle.Render(" Team:    ") + fmt.Sprintf("%d (%d busy)", len(a.snap.Agents), busy),
@@ -885,6 +888,9 @@ func (a *App) footer() string {
 		}
 		if t := a.tokenLine(); t != "" {
 			right += labelStyle.Render("Tokens: ") + t + " " // D73: on the crumbs line, so no view loses a row
+		}
+		if ps := a.snap.Problems; len(ps) > 0 { // D132: a broken team outranks the loop and token lines
+			right = flashErr.Render(ps[0]+" (aw doctor)") + " "
 		}
 	}
 	rw := ansi.StringWidth(right)

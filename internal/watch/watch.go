@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -20,6 +19,7 @@ import (
 	"unicode"
 
 	"agent-watch/internal/agent"
+	"agent-watch/internal/fsutil"
 	"agent-watch/internal/mail"
 	"agent-watch/internal/task"
 	"agent-watch/internal/tmux"
@@ -151,6 +151,7 @@ type Report struct {
 	Burning         []string            // agents reported burning this pass
 	Handoff         map[string]string   // agent -> "asked N%" | "restarted" | "late" this pass (D131)
 	WakeLogErr      string              // writing the wake log failed (D75); typing went ahead
+	State           string              // a damaged state file this pass found and fixed (D132)
 }
 
 type agentState struct {
@@ -234,7 +235,7 @@ func (w *Watcher) window() time.Duration {
 func (w *Watcher) Tick() (Report, error) {
 	r := Report{Synced: map[string]string{}, Nudged: map[string]int{}, Violations: map[string][]string{}, Kicked: map[string]string{},
 		Worked: map[string]string{}, Alerted: map[string]string{}, Handoff: map[string]string{}}
-	st, err := w.load()
+	st, err := w.loadForTick(&r)
 	if err != nil {
 		return r, err
 	}
@@ -1023,20 +1024,15 @@ func oneLine(s string, max int) string {
 	return s
 }
 
+// load reads the state for a reader that isn't the watcher's pass: trailing bytes are ignored,
+// an unreadable file is an error (D132).
 func (w *Watcher) load() (*state, error) {
-	st := &state{Agents: map[string]*agentState{}}
-	b, err := os.ReadFile(w.StateFile)
-	if errors.Is(err, os.ErrNotExist) {
-		return st, nil
-	}
+	st, d, err := readState(w.StateFile)
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(b, st); err != nil {
-		return nil, fmt.Errorf("%s: %w", w.StateFile, err)
-	}
-	if st.Agents == nil {
-		st.Agents = map[string]*agentState{}
+	if strings.HasPrefix(d, damageUnreadable) {
+		return nil, fmt.Errorf("%s: %s", w.StateFile, d)
 	}
 	return st, nil
 }
@@ -1046,14 +1042,7 @@ func (w *Watcher) save(st *state) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(w.StateFile), 0o755); err != nil {
-		return err
-	}
-	tmp := w.StateFile + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, w.StateFile)
+	return fsutil.WriteAtomic(w.StateFile, b, 0o644)
 }
 
 // syncQA fast-forwards qa worktrees, reporting moves and each new skip reason once (D90).

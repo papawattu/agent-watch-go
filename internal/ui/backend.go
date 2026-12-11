@@ -59,6 +59,8 @@ type Snapshot struct {
 	LoopsErr string
 	// ConfigErr is why an edit to aw.toml wasn't applied: the TUI keeps the last good config (D114).
 	ConfigErr string
+	// Problems are the doctor's findings, worst first (D132): duplicate teams, a damaged state.
+	Problems []string
 }
 
 // PersonaRow is one persona definition.

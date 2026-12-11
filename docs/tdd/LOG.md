@@ -2878,3 +2878,54 @@ The gap: when a remote task's Loop fails, D118 blocks the task. When the human u
   - **boundary**, **off**, **since**, **othersession** and **wireoff** survived the first tests, and H7 plus the stronger H1, H3 and H6 catch them.
   - **since** led to a rule fix: the idle report must come after the notes change, not just after the request.
   - **modelid** didn't compile, so it proves nothing.
+
+---
+
+## Cycle 33: duplicate teams and a damaged watcher state (D132)
+
+- **The request.** "agent watch tui is not showing the agents", then "can this be added to the tui and cli?"
+- **What was found** (coxswain, 2026-12-11). `state/watcher.json` ended in an extra `\n}`. The watcher, `aw who` and the TUI all failed to parse it, so no agent was shown. The watcher could not load the file, so it never rewrote it, and it stayed broken for 30 hours. Three tmux servers were running with the same `-L` name (started Dec 5, Dec 7 and Dec 11). Only the newest owned the socket file. Each server ran a whole team and its own `aw watch`, so three watchers were saving the same state. The TUI and the oldest watcher were running an `aw` binary that had since been deleted.
+- **The mechanism.** Every writer used the same temp path, `watcher.json.tmp`. Two writers each opened it with O_TRUNC and wrote from offset 0. The shorter write left the longer write's last bytes behind it, and the rename then published that mix. The extra bytes were exactly the two-byte length difference, `\n}`. W1 reproduces it.
+- **D132:**
+  - **(a) A private temp file per write.** `fsutil.WriteAtomic` creates its temp file in the target's directory with `os.CreateTemp`, then renames it into place. It's used by the watcher's state, the status files, task files and the CLI's writes.
+  - **(b) A damaged state doesn't wedge the watcher.** Readers take the first JSON value and ignore trailing bytes. When the watcher reads a file with trailing bytes, it rewrites the file clean and reports `repaired`. A file with no readable value is moved to `watcher.json.bad-<unix>`, and the watcher starts fresh. It reports that and mails the human once.
+  - **(c) One watcher per project.** `aw watch` holds an exclusive `flock` on `state/watcher.lock`, which records its pid. A second `aw watch` exits and names the holder.
+  - **(d) `aw doctor`** reads /proc. It reports orphaned tmux servers: daemons running with this project's `-L` name that don't own its socket, listed with their start time and their agents (from `AW_AGENT`). It reports more than one `aw watch` for this `AW_HOME`, each with the server it runs in (from `TMUX`). It reports this project's `aw` processes whose binary was deleted. It reports a damaged state file. It exits 1 when it finds anything. `--fix` sends SIGTERM to the orphaned servers, which takes their agents and watchers down with them, and repairs the state file. Nothing is ever done to the live server.
+  - **(e) `aw who`** prints the doctor's findings as `warning:` lines on stderr. A damaged state file is no longer fatal.
+  - **(f) The TUI** gets `Snapshot.Problems`. The header shows `watcher: N!` when there are N problems. The footer shows the first problem in red, ahead of the loop and token lines. An unreadable state costs the alert column, not the whole agent list. The doctor runs at most every 5s.
+  - **Why not reconnect the orphans** (tmux re-creates its socket on SIGUSR1)? Two servers would then still fight over one name. The human picks which team survives, and `--fix` keeps the live one.
+
+### Tests
+- W1 TestSaveConcurrent: two Watchers on one StateFile save states of different lengths 500 times each, concurrently. Every save succeeds and every read in between parses.
+- W2 TestLoadTrailing: a state followed by `\n}` loads; Tick rewrites it as exactly one JSON value and reports `repaired`. Alerts and Nudged read through it.
+- W3 TestLoadUnreadable: `garbage` is moved to `watcher.json.bad-<unix>`; Tick starts fresh, reports `quarantined`, and mails the human once.
+- W4 TestWatchLock: a second lock on the same path fails, naming the first holder's pid. After Unlock it succeeds.
+- F1 TestWriteAtomic: content and perm are right; no temp files are left behind; 2×500 concurrent writes always leave one writer's whole content.
+- P1 TestProcsSelf: procs.List finds this test process, with its args, its env keys (AW_HOME, TMUX, AW_AGENT only) and ExeGone false.
+- D1 TestDoctorOrphans: given the live server pid and procs, servers on the same socket other than the live one are orphans, with their agents. Servers on another socket, attached clients (with a tty) and the live server are not.
+- D2 TestDoctorWatchers: two `aw watch` with this AW_HOME are one finding naming both pids and servers. One is none. Another project's isn't counted.
+- D3 TestDoctorStale: aw processes of this project with ExeGone are reported. Another project's are not.
+- D4 TestDoctorFix: Fix signals only the orphans (SIGTERM), never the live server, and repairs the state.
+- D5 TestDoctorTmux (real tmux): start server A, remove its socket, start server B on the same name. The doctor reports A as an orphan, Fix kills it, and B is untouched.
+- C1 TestDoctorCmd: `aw doctor` prints each finding and exits 1. It prints "no problems found" and exits 0 when clean. `--fix` prints what it did.
+- C2 TestWhoWarns: `aw who` lists agents with a damaged state and prints the doctor's findings as `warning:` lines.
+- C3 TestWatchCmdLock: `aw watch --once` fails while the lock is held, naming the pid.
+- U1 TestTUIProblems: Problems turn the header's watcher field into `N!` and put the first problem on the footer ahead of the loop line. With none, the header shows `ok`.
+- U2 TestTUIStateDamaged: the backend's Load with a garbage state still lists the agents, and Problems names the state file.
+
+### Results
+- **Red:** after the stubs, every new test failed on an assertion. W1 failed on the code as it was: `rename …/watcher.json.tmp …/watcher.json: no such file or directory`. That's two savers racing on the shared temp path, the same race that published the mixed file.
+- **Test bugs:** F1's reader started while the file still held the first write's `hello`, so the long content is now written first. The first wording of the orphan finding didn't name each server, as in "orphaned tmux server 100 (…)", so C2 and U2 couldn't find it. Each server is now named inline.
+- **A rule replaced:** TestCorruptStateFile asserted that a corrupt state is an error on every pass, so that failed flags were never silently reset. That error is what wedged the watcher for 30h. The reset still isn't silent: the file is kept as `.bad-<unix>`, the pass reports it and the human is mailed (W3). The test now asserts that.
+- **Mutants caught:** sharedtmp, trailing, quarantinemail, quarantinekeep, sharedlock, lockpid, livenotorphan, transient, othersocket, otherhome, onewatcher, fixlive, notgone, allenv, notmux, nolock, whosilent, exit0, alertsfatal, footerorder, headermark, printstate.
+  - **client**, the "no tty" check on servers, survived. It was redundant: a tmux client is never named in anyone's `$TMUX`, and Check only counts servers that are. The check and `Proc.TTY` were removed.
+  - **othersocket** survived because D1's other-project agent was given this project's socket name. It now names its own socket. D1 checks that the other socket's agent isn't counted, and D2 has a watcher of ours inside another project's server.
+  - **notmux**, which drops the "is a tmux process" check, survived. D1 now has a non-tmux process whose pid is named in a stale `$TMUX` (pid reuse). It must never be signalled.
+  - **printstate** survived. TestPrintState was added.
+  - **lockpid** and **allenv** didn't compile at first, so they proved nothing. Their compiling forms are caught.
+- **Real run** (coxswain, 2026-12-11 10:55). `aw doctor` found the Dec 5 and Dec 7 servers as orphans, each running 8 agents. It found 3 `aw watch` processes and 4 aw processes on deleted binaries, and it didn't name the live server 2718210. `--fix` stopped both orphans. Afterwards one server, one watcher and 8 agents were left, and `aw who` listed them. The watcher was respawned on the new binary and holds `watcher.lock`, and a second `aw watch` was refused, naming its pid. `aw doctor`: "no problems found".
+
+### Retro
+- **Went well:** the bytes after the valid JSON were exactly the two-byte length difference, which pointed straight at the shared temp path, and W1 reproduced it. The real-tmux test (D5) builds the orphan for real by deleting a live server's socket.
+- **Didn't:** the failure was invisible for 30h, because every reader treated damage as fatal and nothing reported it anywhere. Adding the TUI's empty list to that, the cost was a debugging session.
+- **New standing rule:** a state file that one process writes and others read is written with `fsutil.WriteAtomic`, never with a fixed temp name. A reader of a damaged state degrades and says so. It never blanks a view or wedges a loop.

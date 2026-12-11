@@ -370,7 +370,8 @@ func TestRenudgeAfterRestart(t *testing.T) {
 	}
 }
 
-// A corrupt state file is an error naming the file (not silently reset: it holds failed flags).
+// A corrupt state file is not silently reset: it holds failed flags. D132 replaced "an error
+// every pass" (which wedged the watcher for 30h) with: keep it aside, say so, start fresh.
 func TestCorruptStateFile(t *testing.T) {
 	fx := setup(t, oneAgent)
 	if err := os.MkdirAll(filepath.Dir(fx.w.StateFile), 0o755); err != nil {
@@ -379,8 +380,12 @@ func TestCorruptStateFile(t *testing.T) {
 	if err := os.WriteFile(fx.w.StateFile, []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fx.w.Tick(); err == nil || !strings.Contains(err.Error(), "watcher.json") {
-		t.Fatalf("want error naming watcher.json, got %v", err)
+	r, err := fx.w.Tick()
+	if err != nil || !strings.Contains(r.State, "watcher.json") {
+		t.Fatalf("want the pass to report watcher.json, got %q, %v", r.State, err)
+	}
+	if bad, _ := filepath.Glob(fx.w.StateFile + ".bad-*"); len(bad) != 1 {
+		t.Fatalf("the corrupt file wasn't kept: %v", bad)
 	}
 }
 

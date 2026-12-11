@@ -25,7 +25,11 @@ type Fake struct {
 	Sent     map[string][]string // session -> texts sent
 	Screens  map[string]string   // session -> what Capture returns
 	Captures map[string]int      // session -> number of Capture calls
+	Server   int                 // ServerPID's answer (D132)
 }
+
+// ServerPID is f.Server.
+func (f *Fake) ServerPID() (int, error) { return f.Server, nil }
 
 func New() *Fake {
 	return &Fake{Sessions: map[string]*tmux.Session{}, Sent: map[string][]string{}, Screens: map[string]string{}, Captures: map[string]int{}}

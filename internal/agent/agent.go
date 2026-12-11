@@ -2,6 +2,8 @@
 package agent
 
 import (
+	"agent-watch/internal/fsutil"
+
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -554,15 +556,7 @@ func (m *Manager) SetHookStatus(name, status string) error {
 	if _, ok := m.Config.Agent(name); !ok {
 		return fmt.Errorf("no agent %q in config", name)
 	}
-	path := m.statusFile(name)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(status+"\n"), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return fsutil.WriteAtomic(m.statusFile(name), []byte(status+"\n"), 0o644) // D132
 }
 
 // HookStatus returns the last status reported for the current session, or "".

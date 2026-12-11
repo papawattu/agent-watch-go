@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"agent-watch/internal/cli"
+	"agent-watch/internal/procs"
 	"agent-watch/internal/tmux"
 )
 
@@ -29,8 +30,10 @@ func main() {
 			}
 			return syscall.Exec(bin, argv, os.Environ())
 		},
-		Now:   time.Now,
-		AwBin: awBin,
+		Now:    time.Now,
+		AwBin:  awBin,
+		Procs:  procs.List,
+		Signal: syscall.Kill,
 	})
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, "aw:", err)

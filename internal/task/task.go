@@ -5,6 +5,8 @@
 package task
 
 import (
+	"agent-watch/internal/fsutil"
+
 	"bytes"
 	"errors"
 	"fmt"
@@ -320,13 +322,7 @@ func (b *Board) write(t *Task) error {
 	return writeAtomic(b.path(t.ID), buf.Bytes())
 }
 
-func writeAtomic(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
+func writeAtomic(path string, data []byte) error { return fsutil.WriteAtomic(path, data, 0o644) } // D132
 
 // record appends a history event and moves the task to `to` (which may equal its state).
 func (b *Board) record(t *Task, by, to, note string) {
