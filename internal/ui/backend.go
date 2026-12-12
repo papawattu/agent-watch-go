@@ -126,6 +126,9 @@ type Backend interface {
 	Loop(ns, name string, args ...string) (string, error)
 	// Switch makes the backend show the project whose .aw is home (D134).
 	Switch(home string) error
+	// SetHarness switches an agent to "<runtime> [model]", or back to its persona's harnesses
+	// with "" (D135), restarting it if it runs. It returns what happened.
+	SetHarness(agent, harness string) (string, error)
 }
 
 // Outgoing is a new message from the human.

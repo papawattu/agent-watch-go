@@ -66,6 +66,7 @@ type Effective struct {
 	Runtime  string    `json:"runtime"`
 	Model    string    `json:"model"`
 	Fallback bool      `json:"fallback"`
+	Override bool      `json:"override,omitempty"` // the human switched it (D135)
 	Skipped  []Skip    `json:"skipped,omitempty"`
 	MCP      *[]string `json:"mcp"`
 	Allow    []string  `json:"allow,omitempty"`
@@ -102,6 +103,11 @@ func (m *Manager) harnessFile(name string) string {
 // resolve walks the harness list in order. With aw.toml cmd set the program check is skipped:
 // cmd is a shell string the human owns (D29).
 func (m *Manager) resolve(a *config.Agent) (Effective, runtime.Adapter, error) {
+	if o, err := m.HarnessOverride(a.Name); err != nil {
+		return Effective{}, nil, err
+	} else if o != nil {
+		return m.resolveOverride(a, o)
+	}
 	look := m.LookPath
 	if look == nil {
 		look = m.lookPath
@@ -319,8 +325,12 @@ func (m *Manager) prepare(a *config.Agent, ws string) (runtime.Launch, Effective
 	if err != nil {
 		return fail(err)
 	}
+	cmd := a.Cmd
+	if eff.Override && !overrideCmd(a, &Override{Runtime: eff.Runtime}) {
+		cmd = "" // D135: aw.toml's cmd is for the runtime it was set for
+	}
 	launch, err := adapter.Launch(runtime.Spec{
-		Agent: a.Name, Persona: a.Persona.Name, Model: eff.Model, Cmd: a.Cmd, Readonly: a.Persona.Readonly,
+		Agent: a.Name, Persona: a.Persona.Name, Model: eff.Model, Cmd: cmd, Readonly: a.Persona.Readonly,
 		PromptFile:   promptFile,
 		SettingsFile: filepath.Join(m.Home, "state", a.Name+".settings.json"),
 		AwBin:        m.AwBin,

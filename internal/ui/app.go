@@ -223,6 +223,26 @@ func (a *App) startPrompt(p prompt) {
 	a.mode, a.prompt, a.input = prompting, p, nil
 }
 
+// harnessPrompt asks for the runtime and model to switch an agent to, prefilled with what it
+// runs on now (D135). Empty puts it back on its persona's harnesses.
+func (a *App) harnessPrompt(ag AgentRow) {
+	if ag.State == "remote" {
+		a.flashError(ag.Name + " runs on coxswain: its harness is the Loop's")
+		return
+	}
+	name := ag.Name
+	a.startPrompt(prompt{label: "harness " + name + " (runtime [model]; empty = persona's)>", allowEmpty: true,
+		run: func(text string) tea.Cmd {
+			a.doing = "switching " + name
+			return func() tea.Msg {
+				done, err := a.b.SetHarness(name, text)
+				return actionMsg{done: done, err: err}
+			}
+		}})
+	cur := strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(ag.Runtime, " (switched)"), " (fallback)") + " " + ag.Model)
+	a.input = []rune(cur)
+}
+
 // act runs a backend action off the UI goroutine and flashes done or the error (D24).
 func act(done string, f func() error) tea.Cmd {
 	return func() tea.Msg { return actionMsg{done: done, err: f()} }

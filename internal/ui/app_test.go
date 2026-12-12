@@ -74,6 +74,10 @@ func (f *fake) Switch(home string) error {
 	}
 	return f.actErr
 }
+func (f *fake) SetHarness(a, h string) (string, error) {
+	f.calls = append(f.calls, "harness "+a+" "+h)
+	return a + " restarted on " + h, f.actErr
+}
 func (f *fake) Capture(a string, n int) (string, error) {
 	f.calls = append(f.calls, "capture "+a)
 	if err := f.capErr[a]; err != nil {

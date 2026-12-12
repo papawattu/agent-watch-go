@@ -150,6 +150,7 @@ type whoRow struct {
 	Runtime    string       `json:"runtime"`
 	Model      string       `json:"model"`
 	Fallback   bool         `json:"fallback"`
+	Switched   bool         `json:"switched,omitempty"` // the human switched its harness (D135)
 	Skipped    []agent.Skip `json:"skipped,omitempty"`
 	MCP        *[]string    `json:"mcp"` // null = the harness default
 	Tools      whoTools     `json:"tools"`
@@ -163,6 +164,9 @@ type whoTools struct {
 
 // runtimeText, mcpText and toolsText are how aw who and the TUI show an effective harness (AC 13).
 func runtimeText(e agent.Effective) string {
+	if e.Override {
+		return e.Runtime + " (switched)" // D135
+	}
 	if e.Fallback {
 		return e.Runtime + " (fallback)"
 	}
@@ -238,7 +242,7 @@ func whoCmd(d Deps) *cobra.Command {
 					// A stopped agent with no usable harness shows "none"; aw up gives the reasons.
 					r.Runtime = "none"
 					if e, err := p.Manager.Effective(s.Agent); err == nil {
-						r.Runtime, r.Model, r.Fallback, r.Skipped, r.MCP = e.Runtime, e.Model, e.Fallback, e.Skipped, e.MCP
+						r.Runtime, r.Model, r.Fallback, r.Switched, r.Skipped, r.MCP = e.Runtime, e.Model, e.Fallback, e.Override, e.Skipped, e.MCP
 						r.Tools = whoTools{Allow: e.Allow, Deny: e.Deny}
 					}
 				}
@@ -258,7 +262,7 @@ func whoCmd(d Deps) *cobra.Command {
 				if r.State == string(agent.Exited) {
 					state = fmt.Sprintf("exited(%d)", r.ExitStatus)
 				}
-				e := agent.Effective{Runtime: r.Runtime, Fallback: r.Fallback, MCP: r.MCP, Allow: r.Tools.Allow, Deny: r.Tools.Deny}
+				e := agent.Effective{Runtime: r.Runtime, Fallback: r.Fallback, Override: r.Switched, MCP: r.MCP, Allow: r.Tools.Allow, Deny: r.Tools.Deny}
 				status := r.Status
 				if a := p.alertText(alerts, r.Name, now); a != "" {
 					status += " (" + a + ")"

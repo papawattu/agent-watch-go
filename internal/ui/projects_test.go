@@ -95,3 +95,25 @@ func TestProjectsSwitchLoadFails(t *testing.T) {
 		t.Fatalf("view = %s\n%s", h.a.Current(), h.a.View())
 	}
 }
+
+// D135: h on an agent prefills its runtime and model; enter switches it and flashes the result.
+func TestHarnessKey(t *testing.T) {
+	h := newH(t, 120, 30)
+	h.keys("jj") // reviewer: pi opus-5-5
+	h.keys("h")
+	if got := string(h.a.input); got != "pi opus-5-5" {
+		t.Fatalf("prefill = %q", got)
+	}
+	h.a.input = []rune("claude-code claude-opus-5-5")
+	h.key(tea.KeyEnter)
+	if h.f.count("harness reviewer claude-code claude-opus-5-5") != 1 {
+		t.Fatalf("calls = %v", h.f.calls)
+	}
+	if !strings.Contains(h.a.View(), "reviewer restarted on claude-code") {
+		t.Fatalf("view:\n%s", h.a.View())
+	}
+	h.keys("h") // a fallback's suffix isn't part of the prefill
+	if got := string(h.a.input); got != "pi opus-5-5" {
+		t.Fatalf("prefill = %q", got)
+	}
+}

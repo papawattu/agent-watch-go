@@ -2964,3 +2964,25 @@ The gap: when a remote task's Loop fails, D118 blocks the task. When the human u
 - C2 TestProjectsSwitchBackend: after Switch, Load shows the other project and marks it current; an aw.toml change reloads that project, not the cwd's; a switch to a dir with no project fails and changes nothing.
 - **Mutants caught:** cwdreload (reload uses the current directory again) fails C2; nogen (stale loads applied) fails P3.
 - **Real run** (2026-12-12): `aw tui` in pixme listed `coxswain 8/9 up` (found from AW_HOME; it wasn't remembered) and `pixme * 8/8 up`; enter switched to coxswain.
+
+## Cycle 36: switching an agent's harness on the fly (D135)
+
+- **The request.** "new feature to switch agent runtimes on the fly". Before this, an agent's harness came from its persona's `harnesses` list, or from `runtime`/`model` in aw.toml. Changing it meant editing a file and restarting.
+- **D135:**
+  - **(a) An override per agent.** `state/<agent>.harness-override.json` holds `{runtime, model}`. While it's there, it replaces the persona's harness list, with no fallback: the human picked this harness, so silently running another would defeat the point. Without a model, the persona's model for that runtime is used, else the runtime's own default. It lasts across restarts and `aw down`/`up` until it is cleared.
+  - **(b) Checked before it's saved.** An unknown runtime, or a program not on PATH, is refused. Nothing changes and the running agent stays up.
+  - **(c) Switching restarts.** A running agent is restarted on the new harness at once. A stopped agent uses it at its next start. The work carries over as on any restart: the agent's notes (which the restart line points at), its worktree, its tasks and its mail. The conversation itself doesn't carry over, because two harnesses can't share one session.
+  - **(d) aw.toml's `cmd`** belongs to the runtime it was set for, so a switch to another runtime runs that runtime's own program.
+  - **(e) Surfaces.** `aw harness <agent>` shows the harness. `aw harness <agent> <runtime> [model]` switches it, and `--clear` puts the agent back on its persona's harnesses. Only the human can switch. The TUI's `h` on `:agents` opens a prompt prefilled with the current runtime and model; clearing the prompt resets the agent. `aw who`, `:agents` and the record show `<runtime> (switched)`.
+  - **Not done:** asking the agent for a hand-off before the switch, as D131 does. A switch is something the human asks for now. A busy agent loses the turn it was in, just as with `r`.
+
+### Tests
+- O1 TestSetHarnessRestarts: a running pi agent is switched to claude-code with a model: it's restarted on claude with that model, the record has `override`, a plain restart keeps the switch, and a clear goes back to pi and its model.
+- O2 TestSetHarnessPersonaModel: a switch without a model uses the persona's model for that runtime, and doesn't start a stopped agent.
+- O3 TestSetHarnessRefused: a runtime whose program isn't on PATH, or that doesn't exist, is refused; no override is written; the agent isn't killed.
+- O4 TestSetHarnessDropsCmd: a claude-code agent with aw.toml `cmd` switched to pi runs pi, not the wrapper.
+- C1 TestHarnessCmd: show, the human-only rule, an unknown runtime, switch (restarted), `(switched)` in show and `aw who`, and `--clear`.
+- C2 TestParseHarness: "", "persona", "pi", "runtime model"; too many words and unknown runtimes fail.
+- U1 TestHarnessKey: `h` prefills "pi opus-5-5", enter calls SetHarness and flashes the result, and a `(fallback)` suffix isn't part of the prefill.
+- The agents golden changed: the `h` hint moves the header's key grid.
+- **Mutants caught:** nocheck (an override saved without checking it) fails O3; keepcmd (aw.toml cmd kept across runtimes) fails O4.

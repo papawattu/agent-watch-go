@@ -581,6 +581,7 @@ func init() {
 				return nil
 			}},
 			{hint{"space", "Mark"}, nil},
+			{hint{"h", "Harness"}, func(a *App, _ *tableView, r row) tea.Cmd { a.harnessPrompt(r.data.(AgentRow)); return nil }},
 			{hint{"e", "Edit aw.toml"}, func(a *App, _ *tableView, _ row) tea.Cmd { return a.edit("config", "", "aw.toml") }},
 			{hint{"d", "Describe"}, func(a *App, _ *tableView, r row) tea.Cmd { return a.push(newDescribe("agent", r.key)) }},
 			{hint{"t", "Tasks"}, func(a *App, _ *tableView, r row) tea.Cmd {
