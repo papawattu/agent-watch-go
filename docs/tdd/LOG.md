@@ -2929,3 +2929,17 @@ The gap: when a remote task's Loop fails, D118 blocks the task. When the human u
 - **Went well:** the bytes after the valid JSON were exactly the two-byte length difference, which pointed straight at the shared temp path, and W1 reproduced it. The real-tmux test (D5) builds the orphan for real by deleting a live server's socket.
 - **Didn't:** the failure was invisible for 30h, because every reader treated damage as fatal and nothing reported it anywhere. Adding the TUI's empty list to that, the cost was a debugging session.
 - **New standing rule:** a state file that one process writes and others read is written with `fsutil.WriteAtomic`, never with a fixed temp name. A reader of a damaged state degrades and says so. It never blanks a view or wedges a loop.
+
+## Cycle 34: Claude Code's folder-trust prompt (D133)
+
+- **The request.** "agent watch init does not kick off the agents as claude asked for folder permissions"
+- **What was found** (pixme, 2026-12-12). pixme had no trust entry in `~/.claude.json`, so every claude-code agent stopped at "Do you trust the files in this folder?" inside tmux. The kick-off waited until the human answered each one by hand. pi gets `--approve` for the same prompt. Claude Code has no flag for it outside `-p`. It does trust a folder when the folder or any parent has `projects[path].hasTrustDialogAccepted`, which is why worktrees in teams under an already trusted `~/projects` never hit the prompt.
+- **D133:** before `Spawn` starts a claude-code agent, `TrustClaude` reads Claude Code's global config (`$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`). If neither the workspace nor any of its parents is trusted, it sets `hasTrustDialogAccepted` on the project root, which is what answering yes does. Worktrees and scratch dirs are under the root. A `cwd` outside the root trusts just that folder. Every other key is kept as raw JSON, so no number gets rounded. The write is atomic, keeps the file's mode, and goes through a symlinked config. A missing config (Claude Code has never run) is left alone. The human gets one mail the first time, because aw changed their config. `testenv` points `CLAUDE_CONFIG_DIR` at its temp dir, so tests never touch the real file.
+
+### Tests
+- T1 TestTrustClaudeMarksRoot: an untrusted root (explicit `false`) becomes trusted; other projects, other keys, a 17-digit number and mode 0600 are kept; a second call changes nothing.
+- T2 TestTrustClaudeTrustedAncestor: a trusted parent leaves the file byte-for-byte unchanged.
+- T3 TestTrustClaudeNoConfig: no file, or no path, creates nothing.
+- T4 TestTrustClaudeOutsideRootAndSymlink: a cwd outside the root trusts only that folder; the symlink is written through, not replaced.
+- T5 TestSpawnTrustsRootForClaude: two spawns mark the root once and mail the human once.
+- **Mutant caught:** noancestor (only the workspace itself is checked) fails T1 and T2.

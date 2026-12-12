@@ -49,6 +49,9 @@ type Manager struct {
 	// Notify tells the human something about a start, such as a fallback (D30); nil = nobody.
 	Notify func(agent, subject, body string) error
 	PiHome string // the user's pi agent dir (D33)
+	// ClaudeConfig is Claude Code's global config (~/.claude.json), where Spawn marks the project
+	// trusted so a claude-code agent doesn't stop at the folder-trust prompt (D133); "" = leave it.
+	ClaudeConfig string
 }
 
 // Skip is a harness entry that wasn't used, and why.
@@ -228,6 +231,11 @@ func (m *Manager) Spawn(name string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
+	if eff.Runtime == "claude-code" {
+		if err := m.trustClaude(name, ws); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
 	m.clearHookStatus(name)
 	if err := m.Tmux.NewSession(session, ws, launch.Env, launch.Command); err != nil {
 		return err
@@ -242,6 +250,25 @@ func (m *Manager) Spawn(name string) error {
 			name, eff.Runtime, eff.Model, strings.Join(why, "\n"))
 		if err := m.Notify(name, subject, body); err != nil {
 			return fmt.Errorf("%s started on a fallback, but telling the human failed: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// trustClaude marks the project trusted for Claude Code before an agent starts in ws (D133),
+// and tells the human the first time, since it changes their ~/.claude.json.
+func (m *Manager) trustClaude(name, ws string) error {
+	changed, err := TrustClaude(m.ClaudeConfig, m.Root, ws)
+	if err != nil {
+		return fmt.Errorf("marking %s trusted for Claude Code: %w", m.Root, err)
+	}
+	if changed && m.Notify != nil {
+		subject := fmt.Sprintf("marked %s trusted for Claude Code", m.Root)
+		body := fmt.Sprintf("Claude Code asks whether to trust a new folder before it starts, and inside tmux nobody answers, "+
+			"so %s would have waited at that prompt. aw set projects[%q].hasTrustDialogAccepted in %s, "+
+			"which is what answering yes does. Its worktrees and scratch folders are under it.\n", name, m.Root, m.ClaudeConfig)
+		if err := m.Notify(name, subject, body); err != nil {
+			return fmt.Errorf("telling the human about trusting %s: %w", m.Root, err)
 		}
 	}
 	return nil

@@ -137,7 +137,7 @@ func (d Deps) load() (*project, error) {
 	return &project{
 		Root: root, Home: home, Config: cfg, Socket: socket, Tmux: tm,
 		Manager: &agent.Manager{Root: root, Home: home, Config: cfg, Tmux: tm, AwBin: d.AwBin,
-			LookPath: d.LookPath, PiHome: d.piHome(),
+			LookPath: d.LookPath, PiHome: d.piHome(), ClaudeConfig: d.claudeConfig(),
 			// D30: the same status mail from the watcher as the crash-loop notice.
 			Notify: func(_, subject, body string) error {
 				_, err := store.Send(&mail.Message{From: mail.Watcher, To: []string{mail.Human}, Kind: "status",
@@ -156,6 +156,18 @@ func (d Deps) piHome() string {
 		return h
 	}
 	return filepath.Join(d.Getenv("HOME"), ".pi", "agent")
+}
+
+// claudeConfig is Claude Code's global config: $CLAUDE_CONFIG_DIR/.claude.json, else ~/.claude.json
+// (D133). "" when neither is set, so aw never writes a relative .claude.json.
+func (d Deps) claudeConfig() string {
+	if dir := d.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return filepath.Join(dir, ".claude.json")
+	}
+	if h := d.Getenv("HOME"); h != "" {
+		return filepath.Join(h, ".claude.json")
+	}
+	return ""
 }
 
 // socketFor gives each project its own tmux server, so agent names never collide across projects.

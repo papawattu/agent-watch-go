@@ -16,6 +16,7 @@ import (
 //
 // It also isolates git (rule 18, D17): the user's global and system git config are not read,
 // and a test identity is configured, so tests never depend on or change the user's git setup.
+// Claude Code's config dir points into the temp dir too, so tests never touch ~/.claude.json.
 func RunIsolated(m *testing.M) int {
 	dir, err := os.MkdirTemp("", "awtmux")
 	if err != nil {
@@ -32,6 +33,8 @@ func RunIsolated(m *testing.M) int {
 	}
 	os.Setenv("GIT_CONFIG_GLOBAL", gitconfig)
 	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	// D133: aw marks projects trusted in Claude Code's config; never the user's real one.
+	os.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
 	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
 		os.Unsetenv(k)
 	}
