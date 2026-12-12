@@ -1,8 +1,13 @@
 package agent
 
 import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // D135: a running agent is switched to another runtime: it's restarted on it, the record says
@@ -15,9 +20,9 @@ func TestSetHarnessRestarts(t *testing.T) {
 	if !runs(f.Created[0].Cmd, "pi") {
 		t.Fatalf("first start: %s", f.Created[0].Cmd)
 	}
-	restarted, err := m.SetHarness("pib", &Override{Runtime: "claude-code", Model: "claude-opus-5-5"})
-	if err != nil || !restarted {
-		t.Fatalf("restarted=%v err=%v", restarted, err)
+	sw, err := m.SetHarness("pib", &Override{Runtime: "claude-code", Model: "claude-opus-5-5"})
+	if err != nil || !sw.Restarted {
+		t.Fatalf("switched=%+v err=%v", sw, err)
 	}
 	last := f.Created[len(f.Created)-1]
 	if !runs(last.Cmd, "claude") || !strings.Contains(last.Cmd, "claude-opus-5-5") {
@@ -97,4 +102,110 @@ func TestSetHarnessDropsCmd(t *testing.T) {
 func runs(cmd, program string) bool {
 	_, rest, _ := strings.Cut(cmd, "; ")
 	return strings.HasPrefix(rest, program+" ")
+}
+
+// D136: a hand-off request for a running agent is checked, then kept as pending without a
+// restart; a switch now drops it; a stopped agent is switched at once.
+func TestRequestHarness(t *testing.T) {
+	m, f, _ := harnessSetup(t, []string{"pi"}, map[string]string{"pib": piFirst})
+	if err := m.Spawn("pib"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.RequestHarness("pib", &Override{Runtime: "claude-code"}, time.Now()); err == nil {
+		t.Fatal("claude isn't on PATH, but the request was kept")
+	}
+	if p, _ := m.PendingHarness("pib"); p != nil {
+		t.Fatalf("pending = %+v", p)
+	}
+	pending, err := m.RequestHarness("pib", nil, time.Now())
+	if err != nil || !pending || len(f.Created) != 1 {
+		t.Fatalf("pending=%v err=%v created=%d", pending, err, len(f.Created))
+	}
+	if p, err := m.PendingHarness("pib"); err != nil || p == nil || p.Override != nil || p.At.IsZero() {
+		t.Fatalf("pending = %+v, %v", p, err)
+	}
+	if _, err := m.SetHarness("pib", &Override{Runtime: "pi", Model: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := m.PendingHarness("pib"); p != nil {
+		t.Fatalf("a switch now kept the pending one: %+v", p)
+	}
+	if err := m.Stop("pib"); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = m.RequestHarness("pib", nil, time.Now())
+	if err != nil || pending {
+		t.Fatalf("stopped: pending=%v err=%v", pending, err)
+	}
+	if o, _ := m.HarnessOverride("pib"); o != nil {
+		t.Fatalf("not switched at once: %+v", o)
+	}
+}
+
+const coxTeam = "[team]\nbuilder = 1\n[coxswain]\ncontext = \"kc\"\nnamespaces = [\"aw-cox\"]\nrepo = \"https://example.invalid/r.git\"\ngit_remote = \"cox\"\n"
+
+// D137: a running local agent switched to coxswain is stopped, its uncommitted work on its task
+// branch is committed, and it's remote for every reader of the config, including another
+// process's; back from coxswain, its session starts. Without a Loop template it's refused.
+func TestSetHarnessCoxswain(t *testing.T) {
+	needGit(t)
+	m, f := setup(t, coxTeam)
+	gitRepo(t, m.Root)
+	if err := m.Spawn("builder"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SetHarness("builder", &Override{Runtime: Coxswain}); err == nil || !strings.Contains(err.Error(), "Loop template") {
+		t.Fatalf("no template: %v", err)
+	}
+	os.MkdirAll(filepath.Join(m.Home, "loops"), 0o755)
+	os.WriteFile(filepath.Join(m.Home, "loops", "builder.yaml"), []byte("spec: {}\n"), 0o644)
+	ws := filepath.Join(m.Home, "worktrees", "builder")
+	if out, err := exec.Command("git", "-C", ws, "switch", "-q", "-c", "aw/builder/T-1").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	os.WriteFile(filepath.Join(ws, "half.go"), []byte("package half\n"), 0o644)
+
+	sw, err := m.SetHarness("builder", &Override{Runtime: Coxswain})
+	if err != nil || !sw.Stopped || sw.Committed != "aw/builder/T-1" {
+		t.Fatalf("switched=%+v err=%v", sw, err)
+	}
+	if f.HasSession("aw-builder") {
+		t.Fatal("session still running")
+	}
+	if a, _ := m.Config.Agent("builder"); !a.Remote() || a.Template != "builder" {
+		t.Fatalf("agent = %+v", a)
+	}
+	if out, _ := exec.Command("git", "-C", ws, "status", "--porcelain").Output(); len(out) != 0 {
+		t.Fatalf("not committed: %s", out)
+	}
+	if out, _ := exec.Command("git", "-C", ws, "log", "-1", "--format=%s").Output(); !strings.Contains(string(out), "carried over to coxswain") {
+		t.Fatalf("last commit: %s", out)
+	}
+	if err := m.Spawn("builder"); !errors.Is(err, ErrRemote) {
+		t.Fatalf("spawned a remote agent: %v", err)
+	}
+	other, _ := setup(t, coxTeam) // another process: same state, its own config
+	other.Home = m.Home
+	if err := other.ApplyOverrides(); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := other.Config.Agent("builder"); !a.Remote() {
+		t.Fatal("another process doesn't see the switch")
+	}
+
+	sw, err = m.SetHarness("builder", nil)
+	if err != nil || !sw.Started || !f.HasSession("aw-builder") {
+		t.Fatalf("back: switched=%+v err=%v", sw, err)
+	}
+	if a, _ := m.Config.Agent("builder"); a.Remote() {
+		t.Fatal("still remote")
+	}
+}
+
+// D137: coxswain needs [coxswain] in aw.toml.
+func TestSetHarnessCoxswainUnconfigured(t *testing.T) {
+	m, _ := setup(t, mainOnlyTeam)
+	if _, err := m.SetHarness("orchestrator", &Override{Runtime: Coxswain}); err == nil || !strings.Contains(err.Error(), "[coxswain]") {
+		t.Fatalf("err = %v", err)
+	}
 }

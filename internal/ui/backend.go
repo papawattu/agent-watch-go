@@ -127,8 +127,9 @@ type Backend interface {
 	// Switch makes the backend show the project whose .aw is home (D134).
 	Switch(home string) error
 	// SetHarness switches an agent to "<runtime> [model]", or back to its persona's harnesses
-	// with "" (D135), restarting it if it runs. It returns what happened.
-	SetHarness(agent, harness string) (string, error)
+	// with "" (D135), restarting it if it runs; with handoff, after the agent's hand-off (D136).
+	// It returns what happened.
+	SetHarness(agent, harness string, handoff bool) (string, error)
 }
 
 // Outgoing is a new message from the human.

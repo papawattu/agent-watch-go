@@ -54,6 +54,12 @@ template = "builder"        # .aw/loops/builder.yaml (optional; defaults below)
   After `max_rounds` (default 2) forks, the task goes `blocked` to the orchestrator instead.
 - **D-B6 Merge and QA are unchanged:** devops merges the fetched branch locally with `aw merge`, and qa's worktree follows main. The PR that coxswain opened stays open. Closing it is the human's job on the forge, outside aw (as in phase A, out of scope).
 
+- **D137 Switching an agent to and from coxswain** (2026-12-12): `aw harness <agent> coxswain` (or `h` in the TUI) makes a local agent remote while the team runs, without editing aw.toml.
+  - Its session stops. Uncommitted work on its task branch (`aw/<agent>/T-n`) is committed. Its open tasks carry over: assigned ones are dispatched as usual. An in-progress or changes-requested task with a local branch gets its first Loop from that branch, pushed as `aw/<agent>/T-n-base`, with a goal that says to continue from it.
+  - `--handoff` first has the watcher ask the agent to commit its work and note what's next (D136).
+  - Back from coxswain (`--clear`, or a local runtime) is refused while any of its tasks is in progress there. Otherwise its session starts.
+  - The switch is applied to the config every part of aw reads, by every process, on every load and watcher pass.
+
 ## Configuration
 
 ```toml

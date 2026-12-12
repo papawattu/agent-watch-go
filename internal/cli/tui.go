@@ -130,6 +130,7 @@ func (b *tuiBackend) Load() (ui.Snapshot, error) {
 	defer b.mu.Unlock()
 	b.reload()
 	p := b.p
+	_ = p.Manager.ApplyOverrides() // D137: a switch made by another process
 	s := ui.Snapshot{Project: p.Config.Settings.Project, WatcherUp: p.Tmux.HasSession(tmux.WatcherSession), ConfigErr: b.cfgErr}
 	if s.Project == "" {
 		s.Project = filepath.Base(p.Root)
@@ -208,6 +209,9 @@ func (b *tuiBackend) Load() (ui.Snapshot, error) {
 	for i := range s.Agents { // D108: a remote agent's status comes from its Loops
 		if a := &s.Agents[i]; a.State == string(agent.Remote) {
 			a.Runtime, a.Model, a.Status = "coxswain", "", "?"
+			if o, _ := p.Manager.HarnessOverride(a.Name); o != nil { // D137
+				a.Runtime = "coxswain (switched)"
+			}
 			if s.Coxswain != "" && s.LoopsErr == "" {
 				a.Status = coxswain.AgentStatus(s.Loops, a.Name)
 			}
@@ -262,12 +266,12 @@ func (b *tuiBackend) Kill(name string) error {
 // Restart is kill then spawn (D23); a stopped agent is just started.
 func (b *tuiBackend) Restart(name string) error { return b.p.Manager.Restart(name) }
 
-func (b *tuiBackend) SetHarness(name, harness string) (string, error) {
+func (b *tuiBackend) SetHarness(name, harness string, handoff bool) (string, error) {
 	o, err := parseHarness(harness)
 	if err != nil {
 		return "", err
 	}
-	return switchHarness(b.p, name, o)
+	return switchHarness(b.d, b.p, name, o, handoff)
 }
 
 func (b *tuiBackend) Attach(name string) (*exec.Cmd, error) {

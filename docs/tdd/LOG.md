@@ -2986,3 +2986,43 @@ The gap: when a remote task's Loop fails, D118 blocks the task. When the human u
 - U1 TestHarnessKey: `h` prefills "pi opus-5-5", enter calls SetHarness and flashes the result, and a `(fallback)` suffix isn't part of the prefill.
 - The agents golden changed: the `h` hint moves the header's key grid.
 - **Mutants caught:** nocheck (an override saved without checking it) fails O3; keepcmd (aw.toml cmd kept across runtimes) fails O4.
+
+## Cycle 37: a hand-off before a harness switch (D136)
+
+- **The request.** "add the hand-off option before switching harness". This was the gap D135 left: a switch restarts at once, so a busy agent loses the turn it was in.
+- **D136:**
+  - **(a) A pending switch.** `aw harness <agent> <runtime> [model] --handoff` (or `--clear --handoff`) checks the harness as D135 does, then keeps it in `state/<agent>.harness-pending.json` without restarting. A stopped agent has nothing to hand off and is switched at once. A switch without `--handoff` drops any pending one.
+  - **(b) The watcher asks.** When the agent is next idle, the watcher types one line: "🔀 The human is moving you to X. Write a hand-off in your notes …, then stop." The human asked for this, so the `nudge` setting doesn't hold it back. A busy agent is never typed into.
+  - **(c) Then switches.** The rest is D131's machinery. The switch happens once the notes have changed after the request and the agent has reported idle after that. The watcher calls `SetHarness`, which restarts the agent on the new harness, and the new session's first line is "🔀 aw moved you to X. Read your hand-off …". It also works with `context_handoff = 0`: a hand-off that was asked for always finishes. A switch requested during a context hand-off is applied by that hand-off's restart, with no second request.
+  - **(d) When it goes wrong.** A late hand-off is mailed once, with the command to switch now without it. If the switch itself fails after the hand-off (say the runtime was uninstalled meanwhile), the pending switch is dropped and the human is mailed. The next pass restarts the agent on its current harness, still with its hand-off, so the failure isn't retried on every pass.
+  - **(e) Surfaces.** `aw harness <agent>` shows "waiting for its hand-off to move it to X". `--handoff` fails while the watcher is down, because nobody would ask. In the TUI, `h` on a running agent asks "Ask X for a hand-off before switching?": `y` hands off first, `n` switches now, and esc or enter cancels. A stopped agent is switched without the question. The confirm dialog gained a choice form for this (`App.choose`).
+
+### Tests
+- S1 TestSwitchHandoff: not restarted at the request; not asked while busy; asked once when idle (🔀, the harness, the notes path); no restart before the notes change; after the notes and an idle report, switched (`switched`, Effective pi/vllm/q with `override`, pending gone); the new session's line is the switch line, not the context one.
+- S2 TestSwitchHandoffLate: a missing hand-off for a switch back to the persona's harnesses is mailed once, naming `aw harness architect`.
+- S3 TestSwitchDuringContextHandoff: a request during a context hand-off adds no second line, and that hand-off's restart switches to pi.
+- S4 TestSwitchHandoffFails: pi disappears before the hand-off is done: the pass fails, the human gets "couldn't be switched", the pending switch is gone, and the next pass restarts it on claude-code with no override.
+- O5 TestRequestHarness: an unusable harness is refused and nothing is kept; a request for a running agent is pending with no restart; a switch now drops it; a stopped agent is switched at once.
+- C3 TestHarnessCmdHandoff: `--handoff` fails with the watcher down; with it up, the switch waits and `aw harness` says so; `--clear` now drops the pending switch.
+- U2 TestHarnessKeyHandoff: the choice is offered for a running agent; enter and esc cancel; `y` calls SetHarness with a hand-off and flashes it; a stopped agent is switched without asking. U1 now answers `n`.
+- **Mutants caught:** offgate (a hand-off only finishes with context hand-offs on) fails S1, S2 and S4; nopending (completion ignores the pending switch) fails S1, S3 and S4.
+
+## Cycle 38: switching an agent to and from coxswain (D137)
+
+- **The request.** "is it possible to switch to coxswain harnesses?" It wasn't: coxswain is an agent-level runtime in aw.toml (D105), not a harness. Then: "carry it over as a Loop, build it". The human chose that an agent's in-progress task moves with it as a Loop.
+- **D137:**
+  - **(a) One config for everyone.** Whether an agent is remote was read from aw.toml in six places (agents, watcher, workflow, pane, the remote layer, who). An override no longer changes only how an agent starts. `Manager.ApplyOverrides` sets each agent's runtime in the shared `Config`: coxswain makes it remote, a local runtime makes it local, and no override restores aw.toml's runtime, remembered on first use. It runs on every project load, every watcher pass and every TUI load, because a switch is made by another process (S6).
+  - **(b) Local to coxswain.** `SetHarness` checks `[coxswain]` (repo, git_remote, namespaces) and the Loop template the dispatcher will need. It then stops the session. If the agent's worktree is on one of its task branches (`aw/<agent>/T-n`) with uncommitted changes, aw commits them as "aw: <agent>'s work in progress, carried over to coxswain", so the Loop starts from all of it. Any other branch is left alone.
+  - **(c) Tasks carry over.** Assigned tasks are dispatched as before. An in-progress or changes-requested task with a branch and no Loop yet gets its first Loop from the local branch, pushed as `aw/<agent>/T-n-base`. Its goal adds "… started this task on a local harness … Continue from there; don't start over", and changes-requested adds the review feedback as for a fork. An in-progress task stays in-progress (recorded as a retry). A missing branch is a problem on that task; it is not silently dispatched from main.
+  - **(d) Back to local.** This is refused while any of the agent's tasks is in progress, because the dispatcher stops following an agent that isn't remote and its Loop's delivery would be lost. Otherwise the agent's session starts: a remote agent has none to restart.
+  - **(e) With a hand-off.** The watcher asks the agent to commit its work and write what's next in its notes, then stop. No session line follows the switch.
+  - **(f) Surfaces.** `aw harness <agent> coxswain` says the session was stopped, what was committed, which tasks carry over, and whether the watcher needs starting. `aw harness <agent>`, `aw who` and `:agents` show `coxswain (switched)`. In the TUI, `h` works on remote agents and is prefilled with `coxswain`. coxswain takes no model, because its Loop template sets the agent.
+
+### Tests
+- A1 TestSetHarnessCoxswain (real git): refused with no Loop template; a running builder with uncommitted work on aw/builder/T-1 is stopped, the work committed, remote with its template, and can't be spawned; another Manager on the same state sees the switch; back to local starts its session.
+- A2 TestSetHarnessCoxswainUnconfigured: refused without `[coxswain]`.
+- R1 TestDispatchCarriesOver (real git, bare remote): a local agent's task isn't dispatched; once remote, T-1's first Loop starts from its local branch head pushed as T-1-base, with the carry-over goal, still in-progress; T-2, whose branch is missing, is a problem; a listed Loop isn't dispatched again.
+- C4 TestHarnessCmdCoxswain: no template, a model, the switch message (stopped, T-1 from its branch, watcher needed), show and who `(switched)`, already remote, back refused while T-1 is in progress, and back once it's blocked.
+- S5 TestSwitchHandoffToCoxswain: the hand-off line asks for a commit and notes; after them the agent is stopped and remote, and the next pass neither starts nor types into it.
+- S6 TestSwitchFromAnotherProcess: a remote agent switched to claude-code by another Manager is kicked off by the watcher's next pass.
+- **Mutants caught:** noapply (the watcher pass doesn't apply overrides) fails S6; mainbase (a carried task starts from main) fails R1; nocommit (uncommitted work isn't committed) fails A1.

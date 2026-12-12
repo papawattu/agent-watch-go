@@ -29,6 +29,12 @@ aw who                # agents, state, hook status, runtime/model/MCP/tools, unr
 aw harness builder-1 claude-code claude-opus-5-5
                       # switch an agent's runtime/model on the fly: it restarts on it and picks up from
                       # its notes, worktree, tasks and mail; kept until --clear (human only; h in the TUI)
+                      # --handoff: the watcher first asks it for a hand-off in its notes, then switches it
+                      # (in the TUI, h on a running agent asks: y hand off first, n switch now)
+aw harness builder-1 coxswain
+                      # make it a remote team member: its session stops, uncommitted work on its task
+                      # branch is committed, and its open tasks carry over as Loops from their branches;
+                      # --clear brings it back once no Loop of its is in progress (needs [coxswain])
 aw attach builder-1   # watch or steer an agent (C-q to come back)
 aw peek builder-1     # print the last lines of its screen
 aw prompt builder-1 "run the tests"   # type a line into its session

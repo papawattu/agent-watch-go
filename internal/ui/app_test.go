@@ -74,7 +74,11 @@ func (f *fake) Switch(home string) error {
 	}
 	return f.actErr
 }
-func (f *fake) SetHarness(a, h string) (string, error) {
+func (f *fake) SetHarness(a, h string, handoff bool) (string, error) {
+	if handoff {
+		f.calls = append(f.calls, "harness-handoff "+a+" "+h)
+		return a + " will be asked for a hand-off, then moved to " + h, f.actErr
+	}
 	f.calls = append(f.calls, "harness "+a+" "+h)
 	return a + " restarted on " + h, f.actErr
 }

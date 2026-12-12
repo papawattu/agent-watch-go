@@ -144,7 +144,7 @@ func (d *Dispatcher) Pass(loops []coxswain.Loop) Result {
 				active[a.Name]--
 			}
 			name := strings.ToLower(fmt.Sprintf("%s-%s-%d", a.Name, t.ID, n+1))
-			if _, err := d.Tasks.Retry(a.Name, t.ID, func(t *task.Task) error { return d.dispatch(*a, t, name) }); err != nil {
+			if _, err := d.Tasks.Retry(a.Name, t.ID, func(t *task.Task) error { return d.dispatch(*a, t, name, false) }); err != nil {
 				res.Problems[t.ID] = err.Error()
 				continue
 			}
@@ -217,9 +217,26 @@ func (d *Dispatcher) Pass(loops []coxswain.Loop) Result {
 			}
 		case t.State == task.ChangesRequested && prevDone && n-1 >= x.MaxRounds:
 			kind, err = "blocked", d.block(*a, t, fmt.Sprintf("changes requested after %d review round(s); max_rounds is %d, so a person should look at it", n-1, x.MaxRounds))
+		case (t.State == task.InProgress || t.State == task.ChangesRequested) && !has && n == 0 && t.Branch != "" && active[a.Name] < x.MaxLoops:
+			// D137: a task carried over from a local harness. Its first Loop starts from the
+			// branch the local agent worked on, pushed as its base.
+			name := strings.ToLower(fmt.Sprintf("%s-%s-1", a.Name, t.ID))
+			hook := func(t *task.Task) error { return d.dispatch(*a, t, name, true) }
+			if t.State == task.InProgress {
+				_, err = d.Tasks.Retry(a.Name, t.ID, hook)
+			} else {
+				_, err = d.Tasks.Start(a.Name, t.ID, hook)
+			}
+			if err != nil {
+				res.Problems[t.ID] = err.Error()
+				continue
+			}
+			active[a.Name]++
+			res.Dispatched = append(res.Dispatched, t.ID+" "+name)
+			continue
 		case (t.State == task.Assigned || t.State == task.ChangesRequested && prevDone) && active[a.Name] < x.MaxLoops:
 			name := strings.ToLower(fmt.Sprintf("%s-%s-%d", a.Name, t.ID, n+1))
-			if _, err := d.Tasks.Start(a.Name, t.ID, func(t *task.Task) error { return d.dispatch(*a, t, name) }); err != nil {
+			if _, err := d.Tasks.Start(a.Name, t.ID, func(t *task.Task) error { return d.dispatch(*a, t, name, false) }); err != nil {
 				res.Problems[t.ID] = err.Error()
 				continue
 			}
@@ -576,7 +593,9 @@ func (d *Dispatcher) feedback(agent, id string) string {
 }
 
 // dispatch pushes the task's base and creates its Loop (D110); any error leaves the task assigned.
-func (d *Dispatcher) dispatch(a config.Agent, t *task.Task, name string) error {
+// dispatch creates a task's Loop. carry: the task comes from a local harness, and its Loop
+// starts from the local branch its work is on (D137).
+func (d *Dispatcher) dispatch(a config.Agent, t *task.Task, name string, carry bool) error {
 	x := d.Config.Coxswain
 	if err := coxswain.ValidName(name); err != nil {
 		return err
@@ -595,13 +614,25 @@ func (d *Dispatcher) dispatch(a config.Agent, t *task.Task, name string) error {
 	integ := d.Config.Settings.IntegrationBranch
 	goal, checks := splitChecks(t.Body)
 	base := t.Branch // D119: a fork builds on the delivered branch
+	if carry {
+		goal = strings.TrimSpace(goal) + "\n\n" + a.Name + " started this task on a local harness, and its work so far is on the " +
+			"branch you start from (its commits say what's done). Continue from there; don't start over."
+	}
 	if t.State == task.ChangesRequested && base != "" {
 		if fb := d.feedback(a.Name, t.ID); fb != "" {
 			goal = strings.TrimSpace(goal) + "\n\nReview feedback to address:\n\n" + fb
 		}
-	} else {
-		head, err := runGit(d.Root, "rev-parse", "--verify", integ+"^{commit}")
+	}
+	if carry || t.State != task.ChangesRequested || base == "" {
+		ref := integ
+		if carry {
+			ref = "refs/heads/" + t.Branch
+		}
+		head, err := runGit(d.Root, "rev-parse", "--verify", ref+"^{commit}")
 		if err != nil {
+			if carry {
+				return fmt.Errorf("carrying %s over to coxswain: its branch %s: %w", t.ID, t.Branch, err)
+			}
 			return err
 		}
 		base = "aw/" + a.Name + "/" + t.ID + "-base"

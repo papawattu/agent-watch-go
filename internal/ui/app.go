@@ -71,6 +71,10 @@ type App struct {
 	action   func() error
 	done     string
 	onYes    func() // runs on the UI goroutine when the question is answered yes (D84)
+	// yesCmd and noCmd make the question a choice (D136): y and n each run one; esc and enter
+	// cancel. yesLabel and noLabel name them.
+	yesCmd, noCmd     tea.Cmd
+	yesLabel, noLabel string
 	// doing is shown on the crumbs line from y until the action reports (D121); doingNext is
 	// what the pending question will show, "" for its own wording.
 	doing, doingNext string
@@ -226,20 +230,28 @@ func (a *App) startPrompt(p prompt) {
 // harnessPrompt asks for the runtime and model to switch an agent to, prefilled with what it
 // runs on now (D135). Empty puts it back on its persona's harnesses.
 func (a *App) harnessPrompt(ag AgentRow) {
-	if ag.State == "remote" {
-		a.flashError(ag.Name + " runs on coxswain: its harness is the Loop's")
-		return
-	}
 	name := ag.Name
-	a.startPrompt(prompt{label: "harness " + name + " (runtime [model]; empty = persona's)>", allowEmpty: true,
+	set := func(text string, handoff bool) tea.Cmd {
+		return func() tea.Msg {
+			done, err := a.b.SetHarness(name, text, handoff)
+			return actionMsg{done: done, err: err}
+		}
+	}
+	a.startPrompt(prompt{label: "harness " + name + " (runtime [model], or coxswain; empty = persona's)>", allowEmpty: true,
 		run: func(text string) tea.Cmd {
-			a.doing = "switching " + name
-			return func() tea.Msg {
-				done, err := a.b.SetHarness(name, text)
-				return actionMsg{done: done, err: err}
+			if ag.State != "running" { // nothing to hand off
+				a.doing = "switching " + name
+				return set(text, false)
 			}
+			// D136: a running agent can write a hand-off first.
+			a.choose("Ask "+name+" for a hand-off before switching?",
+				"Hand off first", set(text, true), "Switch now", set(text, false))
+			return nil
 		}})
 	cur := strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(ag.Runtime, " (switched)"), " (fallback)") + " " + ag.Model)
+	if ag.State == "remote" {
+		cur = "coxswain" // D137: its harness is the Loop's; edit to switch it back
+	}
 	a.input = []rune(cur)
 }
 
@@ -250,6 +262,13 @@ func act(done string, f func() error) tea.Cmd {
 
 func (a *App) ask(question string, action func() error, done string) {
 	a.mode, a.question, a.action, a.done, a.onYes, a.doingNext = confirming, question, action, done, nil, ""
+	a.yesCmd, a.noCmd = nil, nil
+}
+
+// choose asks a question whose y and n each do something; esc and enter do neither (D136).
+func (a *App) choose(question, yesLabel string, yes tea.Cmd, noLabel string, no tea.Cmd) {
+	a.mode, a.question, a.onYes = confirming, question, nil
+	a.yesCmd, a.yesLabel, a.noCmd, a.noLabel = yes, yesLabel, no, noLabel
 }
 
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -350,6 +369,20 @@ func (a *App) keyMsg(k tea.KeyMsg) tea.Cmd {
 	case composing:
 		return a.formKey(k)
 	case confirming:
+		if a.yesCmd != nil {
+			var run tea.Cmd
+			switch k.String() {
+			case "y", "Y":
+				run, a.doing = a.yesCmd, strings.ToLower(a.yesLabel)+"…"
+			case "n", "N":
+				run, a.doing = a.noCmd, strings.ToLower(a.noLabel)+"…"
+			case "esc", "enter":
+			default:
+				return nil
+			}
+			a.mode, a.yesCmd, a.noCmd = normal, nil, nil
+			return run
+		}
 		switch k.String() {
 		case "y", "Y":
 			a.mode = normal
@@ -889,6 +922,9 @@ func (a *App) box() []string {
 func (a *App) dialog(body []string, w, h int) []string {
 	q := " " + a.question + " "
 	opts := " <y> Yes   [<n> No] "
+	if a.yesCmd != nil {
+		opts = fmt.Sprintf(" <y> %s   <n> %s   [<esc> Cancel] ", a.yesLabel, a.noLabel)
+	}
 	dw := min(max(ansi.StringWidth(q), ansi.StringWidth(opts))+2, w)
 	box := []string{
 		"┌" + clip("─ Confirm "+strings.Repeat("─", max(dw-12, 0)), dw-2) + "┐",

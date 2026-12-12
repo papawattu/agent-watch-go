@@ -52,6 +52,7 @@ type Manager struct {
 	// ClaudeConfig is Claude Code's global config (~/.claude.json), where Spawn marks the project
 	// trusted so a claude-code agent doesn't stop at the folder-trust prompt (D133); "" = leave it.
 	ClaudeConfig string
+	bases        map[string]baseRuntime // aw.toml's runtime per agent, before overrides (D137)
 }
 
 // Skip is a harness entry that wasn't used, and why.
@@ -103,9 +104,19 @@ func (m *Manager) harnessFile(name string) string {
 // resolve walks the harness list in order. With aw.toml cmd set the program check is skipped:
 // cmd is a shell string the human owns (D29).
 func (m *Manager) resolve(a *config.Agent) (Effective, runtime.Adapter, error) {
-	if o, err := m.HarnessOverride(a.Name); err != nil {
+	o, err := m.HarnessOverride(a.Name)
+	if err != nil {
 		return Effective{}, nil, err
-	} else if o != nil {
+	}
+	return m.resolveWith(a, o)
+}
+
+// resolveWith is resolve with o in place of the agent's override (nil: the persona's harnesses).
+func (m *Manager) resolveWith(a *config.Agent, o *Override) (Effective, runtime.Adapter, error) {
+	if o != nil && o.Runtime == Coxswain {
+		return Effective{}, nil, fmt.Errorf("%s %w", a.Name, ErrRemote)
+	}
+	if o != nil {
 		return m.resolveOverride(a, o)
 	}
 	look := m.LookPath

@@ -1,8 +1,13 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"agent-watch/internal/task"
+	"agent-watch/internal/tmux"
 )
 
 // D135: aw harness shows, switches and clears an agent's harness; only the human may switch.
@@ -48,5 +53,77 @@ func TestParseHarness(t *testing.T) {
 		if _, err := parseHarness(bad); err == nil {
 			t.Errorf("%q: no error", bad)
 		}
+	}
+}
+
+// D136: --handoff needs the watcher for a running agent; with it, the switch waits, and aw harness
+// says so.
+func TestHarnessCmdHandoff(t *testing.T) {
+	e := harnessProject(t, map[string]string{"pib": piThenClaude})
+	e.path = []string{"pi", "claude"}
+	e.run("", "up", "--no-watch")
+	e.fails("", "watcher isn't running", "harness", "pib", "claude-code", "--handoff")
+	e.tmux.Sessions["aw-watcher"] = &tmux.Session{Name: "aw-watcher"}
+	if out := e.run("", "harness", "pib", "claude-code", "--handoff"); !strings.Contains(out, "asked for a hand-off, then moved to claude-code") {
+		t.Fatalf("handoff: %s", out)
+	}
+	if out := e.run("", "harness", "pib"); !strings.Contains(out, "pib: pi ") || !strings.Contains(out, "waiting for its hand-off to move it to claude-code") {
+		t.Fatalf("show: %s", out)
+	}
+	if out := e.run("", "harness", "pib", "--clear"); !strings.Contains(out, "restarted") {
+		t.Fatalf("clear now: %s", out)
+	}
+	if out := e.run("", "harness", "pib"); strings.Contains(out, "waiting") {
+		t.Fatalf("a switch now left the pending one: %s", out)
+	}
+}
+
+// D137: aw harness <agent> coxswain stops it and says which tasks carry over; it shows as
+// switched; switching back is refused while a task is in progress there, then starts it.
+func TestHarnessCmdCoxswain(t *testing.T) {
+	e := initialised(t)
+	home := filepath.Join(e.root, ".aw")
+	os.WriteFile(filepath.Join(home, "aw.toml"), []byte("[team]\norchestrator = 1\n[coxswain]\ncontext = \"kc\"\n"+
+		"namespaces = [\"aw-cox\"]\nrepo = \"https://example.invalid/r.git\"\ngit_remote = \"cox\"\n"), 0o644)
+	e.fails("", "Loop template", "harness", "orchestrator", "coxswain")
+	os.MkdirAll(filepath.Join(home, "loops"), 0o755)
+	os.WriteFile(filepath.Join(home, "loops", "orchestrator.yaml"), []byte("spec: {}\n"), 0o644)
+	e.fails("", "takes no model", "harness", "orchestrator", "coxswain", "big-model")
+	e.run("", "up", "--no-watch")
+	p := e.project()
+	tk, err := p.Tasks.New(task.Human, task.Task{Title: "Plan it"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Tasks.Assign(task.Human, tk.ID, "orchestrator", "")
+	if _, err := p.Tasks.Start("orchestrator", tk.ID, func(t *task.Task) error { t.Branch = "aw/orchestrator/T-1"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	out := e.run("", "harness", "orchestrator", "coxswain")
+	for _, want := range []string{"now runs on coxswain (its session was stopped)", "T-1 (in-progress, from aw/orchestrator/T-1) carry over as Loops",
+		"once the watcher runs"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in %s", want, out)
+		}
+	}
+	if e.tmux.HasSession("aw-orchestrator") {
+		t.Fatal("session still running")
+	}
+	if out := e.run("", "harness", "orchestrator"); !strings.Contains(out, "coxswain (switched)") {
+		t.Fatalf("show: %s", out)
+	}
+	if out := e.run("", "who"); !strings.Contains(out, "coxswain (switched)") {
+		t.Fatalf("who: %s", out)
+	}
+	e.fails("", "already runs on coxswain", "harness", "orchestrator", "coxswain")
+	e.fails("", "T-1 in progress on coxswain", "harness", "orchestrator", "--clear")
+	if _, err := p.Tasks.Block(task.Human, tk.ID, "parked"); err != nil {
+		t.Fatal(err)
+	}
+	if out := e.run("", "harness", "orchestrator", "--clear"); !strings.Contains(out, "orchestrator started on its persona's harnesses") {
+		t.Fatalf("back: %s", out)
+	}
+	if !e.tmux.HasSession("aw-orchestrator") {
+		t.Fatal("not started")
 	}
 }

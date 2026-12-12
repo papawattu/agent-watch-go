@@ -139,7 +139,7 @@ func (d Deps) loadHome(home string) (*project, error) {
 	store := &mail.Store{Root: filepath.Join(home, "mail"), Now: d.Now, MaxHops: cfg.Settings.MaxHops,
 		Directory: cfg.Directory(), Policy: cfg.Policy, RateLimit: cfg.Settings.RateLimit,
 		Guard: taskGuard(tasks)}
-	return &project{
+	p := &project{
 		Root: root, Home: home, Config: cfg, Socket: socket, Tmux: tm,
 		Manager: &agent.Manager{Root: root, Home: home, Config: cfg, Tmux: tm, AwBin: d.AwBin,
 			LookPath: d.LookPath, PiHome: d.piHome(), ClaudeConfig: d.claudeConfig(),
@@ -152,7 +152,11 @@ func (d Deps) loadHome(home string) (*project, error) {
 		Store:    store,
 		Tasks:    tasks,
 		Personas: ps,
-	}, nil
+	}
+	// D137: harness switches to and from coxswain are part of the config every command reads. An
+	// unreadable override is reported where it's used (aw harness, starting the agent).
+	_ = p.Manager.ApplyOverrides()
+	return p, nil
 }
 
 // piHome is the user's pi agent dir: $PI_CODING_AGENT_DIR, else ~/.pi/agent (D33).

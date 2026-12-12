@@ -958,3 +958,50 @@ func TestCrashLoop(t *testing.T) {
 		}
 	}
 }
+
+// C1 (D137): a task a local agent started is carried over when the agent moves to coxswain:
+// its first Loop starts from the local branch, pushed as the base, and the goal says so. A task
+// whose branch is missing is reported, not dispatched from main.
+func TestDispatchCarriesOver(t *testing.T) {
+	f := setup(t, true)
+	tk := f.task("Login form", "Build it.\n", "builder")
+	if _, err := f.d.Tasks.Start("builder", tk.ID, func(t *task.Task) error { t.Branch = "aw/builder/" + t.ID; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	git(t, f.root, "checkout", "-q", "-b", "aw/builder/T-1")
+	os.WriteFile(filepath.Join(f.root, "form.go"), []byte("package form\n"), 0o644)
+	git(t, f.root, "add", "form.go")
+	git(t, f.root, "commit", "-q", "-m", "half a form")
+	head := git(t, f.root, "rev-parse", "HEAD")
+	git(t, f.root, "checkout", "-q", "main")
+	lost := f.task("Signup", "", "builder")
+	if _, err := f.d.Tasks.Start("builder", lost.ID, func(t *task.Task) error { t.Branch = "aw/builder/T-2"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	if res := f.d.Pass(nil); len(res.Dispatched) != 0 {
+		t.Fatalf("a local agent's task was dispatched: %+v", res)
+	}
+	b, _ := f.d.Config.Agent("builder")
+	b.Runtime, b.Template = "coxswain", "builder"
+	f.d.Config.Coxswain.MaxLoops = 2
+	res := f.d.Pass(nil)
+	if strings.Join(res.Dispatched, ",") != "T-1 builder-t-1-1" || !strings.Contains(res.Problems["T-2"], "its branch aw/builder/T-2") {
+		t.Fatalf("pass: %+v", res)
+	}
+	if got := git(t, f.bare, "rev-parse", "refs/heads/aw/builder/T-1-base"); got != head {
+		t.Fatalf("base %s, local branch %s", got, head)
+	}
+	m := f.manifest("builder-t-1-1")
+	if dig(m, "spec", "workspace", "ref") != "aw/builder/T-1-base" ||
+		!strings.Contains(dig(m, "spec", "goal").(string), "started this task on a local harness") {
+		t.Fatalf("manifest: %v", m["spec"])
+	}
+	if st := f.state(tk.ID); st.State != task.InProgress {
+		t.Fatalf("state %s", st.State)
+	}
+	// The next pass sees its Loop and doesn't carry it over again.
+	if res := f.d.Pass([]coxswain.Loop{active("builder-t-1-1", "builder", "T-1", "Planning")}); len(res.Dispatched) != 0 {
+		t.Fatalf("dispatched again: %+v", res)
+	}
+}

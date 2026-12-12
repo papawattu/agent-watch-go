@@ -181,6 +181,10 @@ type agentState struct {
 	HandoffPct   int       `json:"handoff_pct,omitempty"`   // how full its context was
 	HandoffLate  bool      `json:"handoff_late,omitempty"`  // the human was told it hasn't come
 	HandedOff    int       `json:"handed_off,omitempty"`    // restarted for a hand-off at this %; its next session gets the hand-off line
+	// D136: the hand-off asked for is for a harness switch to this; and the switch it was restarted
+	// for, so its next session's first line says so.
+	HandoffTo   string `json:"handoff_to,omitempty"`
+	HandedOffTo string `json:"handed_off_to,omitempty"`
 }
 
 type workRec struct {
@@ -237,6 +241,11 @@ func (w *Watcher) Tick() (Report, error) {
 		Worked: map[string]string{}, Alerted: map[string]string{}, Handoff: map[string]string{}}
 	st, err := w.loadForTick(&r)
 	if err != nil {
+		return r, err
+	}
+	// D137: a harness switch made by another process (aw harness, the TUI) may move an agent
+	// between local and coxswain.
+	if err := w.Manager.ApplyOverrides(); err != nil {
 		return r, err
 	}
 	statuses, err := w.Manager.Status()
@@ -545,12 +554,14 @@ func (w *Watcher) keep(name string, as *agentState, tasks []*task.Task, now time
 		line, kind := sess.Kickoff, "start"
 		if as.Kicked != "" {
 			line, kind = sess.Restart, "restart"
-			if line != "" && as.HandedOff > 0 { // D131: restarted for a hand-off
+			if line != "" && as.HandedOffTo != "" { // D136: restarted for a harness switch
+				line = w.switchLine(name, as.HandedOffTo)
+			} else if line != "" && as.HandedOff > 0 { // D131: restarted for a hand-off
 				line = w.handoffLine(name, as.HandedOff)
 			}
 		}
 		if line == "" { // kickoff: "" in the persona: nothing to send, so nothing to wait for
-			as.Kicked, as.KickedAt, as.HandedOff = sess.ID, now, 0
+			as.Kicked, as.KickedAt, as.HandedOff, as.HandedOffTo = sess.ID, now, 0, ""
 		} else {
 			if !w.mayNudge(name) {
 				return nil // no mail or work nudge before the session's first line
@@ -563,10 +574,13 @@ func (w *Watcher) keep(name string, as *agentState, tasks []*task.Task, now time
 				wk = "restart"
 			}
 			w.logWake(r, name, wk, "", "")
-			as.Kicked, as.KickedAt, as.HandedOff = sess.ID, now, 0
+			as.Kicked, as.KickedAt, as.HandedOff, as.HandedOffTo = sess.ID, now, 0, ""
 			r.Kicked[name] = kind
 			return nil
 		}
+	}
+	if held, err := w.switchHandoff(name, sess.ID, as, now, r); err != nil || held {
+		return err
 	}
 	if held, err := w.handoff(name, sess.ID, as, now, r); err != nil || held {
 		return err
@@ -584,22 +598,53 @@ const maxLine = 300
 // the agent is held: asked this pass, restarted, or still writing its hand-off, so nothing else
 // is typed into it.
 func (w *Watcher) handoff(name, sess string, as *agentState, now time.Time, r *Report) (bool, error) {
-	if w.ContextHandoff <= 0 || w.ContextWindow == nil {
-		return false, nil
-	}
 	if as.HandoffAsked != "" && as.HandoffAsked != sess { // restarted some other way meanwhile
-		as.HandoffAsked, as.HandoffAt, as.HandoffPct, as.HandoffLate = "", time.Time{}, 0, false
+		as.HandoffAsked, as.HandoffAt, as.HandoffPct, as.HandoffLate, as.HandoffTo = "", time.Time{}, 0, false, ""
+	}
+	// D136: a hand-off asked for a harness switch finishes here even with context hand-offs off.
+	if as.HandoffAsked == "" && (w.ContextHandoff <= 0 || w.ContextWindow == nil) {
+		return false, nil
 	}
 	if as.HandoffAsked != "" {
 		// Done: its notes changed after the request, and it went idle after that (the turn that
 		// wrote them ended).
 		if changed := w.notesChanged(name); w.Manager.HookStatus(name) == "idle" && changed.After(as.HandoffAt) && as.Since.After(changed) {
-			if err := w.Manager.Restart(name); err != nil {
-				return true, fmt.Errorf("restarting %s for its hand-off: %w", name, err)
+			// D136: a switch waiting for this hand-off (asked for one, or requested meanwhile) is
+			// applied by this restart.
+			p, err := w.Manager.PendingHarness(name)
+			if err != nil {
+				return true, err
 			}
-			as.HandedOff = as.HandoffPct
-			as.HandoffAsked, as.HandoffAt, as.HandoffPct, as.HandoffLate = "", time.Time{}, 0, false
-			r.Handoff[name] = "restarted"
+			as.HandedOff, as.HandedOffTo = as.HandoffPct, ""
+			if p != nil {
+				if _, err := w.Manager.SetHarness(name, p.Override); err != nil {
+					// Not retried every pass: the switch is dropped, the human told, and the next
+					// pass restarts it on its current harness, with its hand-off.
+					if cerr := w.Manager.ClearPendingHarness(name); cerr != nil {
+						return true, cerr
+					}
+					to := agent.HarnessText(p.Override)
+					if _, merr := w.Store.Send(&mail.Message{From: mail.Watcher, To: []string{mail.Human}, Kind: "status",
+						Subject: fmt.Sprintf("%s couldn't be switched to %s", name, to),
+						Body: fmt.Sprintf("%s wrote its hand-off, but the switch to %s failed: %v\n\n"+
+							"It's restarted on its current harness instead, and reads its hand-off from its notes.\n", name, to, err)}); merr != nil {
+						return true, merr
+					}
+					as.HandoffTo = ""
+					return true, fmt.Errorf("switching %s after its hand-off: %w", name, err)
+				}
+				as.HandedOffTo = agent.HarnessText(p.Override)
+				if p.Override != nil && p.Override.Runtime == agent.Coxswain {
+					as.HandedOffTo = "" // D137: no session follows; its tasks carry over as Loops
+				}
+				r.Handoff[name] = "switched"
+			} else {
+				if err := w.Manager.Restart(name); err != nil {
+					return true, fmt.Errorf("restarting %s for its hand-off: %w", name, err)
+				}
+				r.Handoff[name] = "restarted"
+			}
+			as.HandoffAsked, as.HandoffAt, as.HandoffPct, as.HandoffLate, as.HandoffTo = "", time.Time{}, 0, false, ""
 			return true, nil
 		}
 		if !as.HandoffLate && now.Sub(as.HandoffAt) >= or(w.HandoffWait, 15*time.Minute) {
@@ -609,6 +654,14 @@ func (w *Watcher) handoff(name, sess string, as *agentState, now time.Time, r *R
 				"It's still running. The watcher restarts it with a fresh context once its notes change and it's idle. "+
 				"To restart it now: aw restart %s.\n", name, as.HandoffPct, as.HandoffAt.Local().Format("15:04"), w.notes(name),
 				ago(now.Sub(as.HandoffAt)), name)
+			if as.HandoffTo != "" { // D136
+				subject = fmt.Sprintf("%s hasn't written its hand-off for the switch to %s", name, as.HandoffTo)
+				body = fmt.Sprintf("At %s the watcher asked %s to write a hand-off in its notes (%s) before moving it to %s. "+
+					"After %s its notes haven't changed, or it hasn't gone idle since.\n\n"+
+					"It's still running on its old harness. The watcher switches it once its notes change and it's idle. "+
+					"To switch it now without a hand-off: aw harness %s %s (or --clear).\n", as.HandoffAt.Local().Format("15:04"), name,
+					w.notes(name), as.HandoffTo, ago(now.Sub(as.HandoffAt)), name, as.HandoffTo)
+			}
 			if _, err := w.Store.Send(&mail.Message{From: mail.Watcher, To: []string{mail.Human}, Kind: "status",
 				Subject: subject, Body: body}); err != nil {
 				return true, err
@@ -645,6 +698,48 @@ func (w *Watcher) handoff(name, sess string, as *agentState, now time.Time, r *R
 	as.HandoffAsked, as.HandoffAt, as.HandoffPct, as.HandoffLate = sess, now, pct, false
 	r.Handoff[name] = fmt.Sprintf("asked %d%%", pct)
 	return true, nil
+}
+
+// switchHandoff asks an idle agent with a pending harness switch for a hand-off (D136). The
+// rest (waiting for its notes, the switch, a late hand-off) is the context hand-off's. It reports
+// whether the agent is held: asked this pass, so nothing else is typed into it.
+func (w *Watcher) switchHandoff(name, sess string, as *agentState, now time.Time, r *Report) (bool, error) {
+	if as.HandoffAsked == sess && as.HandoffTo != "" {
+		return false, nil // asked already: handoff waits for it
+	}
+	p, err := w.Manager.PendingHarness(name)
+	if err != nil || p == nil {
+		return false, err
+	}
+	if as.HandoffAsked == sess {
+		as.HandoffTo = agent.HarnessText(p.Override) // a context hand-off under way now also switches
+		return false, nil
+	}
+	// Asked for by the human, so the nudge setting doesn't hold it back; a busy agent is never
+	// typed into.
+	if w.Manager.HookStatus(name) != "idle" {
+		return false, nil
+	}
+	to := agent.HarnessText(p.Override)
+	line := fmt.Sprintf("🔀 The human is moving you to %s. Write a hand-off in your notes (%s): your task and its state, "+
+		"what's done, what's next, decisions, open questions. Then stop: aw restarts you on the new harness.", to, w.notes(name))
+	if p.Override != nil && p.Override.Runtime == agent.Coxswain { // D137
+		line = fmt.Sprintf("🔀 The human is moving your work to coxswain: a Loop takes over your open tasks from their branches. "+
+			"Commit your work in progress on your task branch, then note what's done and what's next in your notes (%s). Then stop.", w.notes(name))
+	}
+	if err := w.Tmux.SendText(tmux.SessionName(name), oneLine(line, maxLine)); err != nil {
+		return true, err
+	}
+	w.logWake(r, name, "handoff", "switch", "")
+	as.HandoffAsked, as.HandoffAt, as.HandoffPct, as.HandoffLate, as.HandoffTo = sess, now, 0, false, to
+	r.Handoff[name] = "asked for switch"
+	return true, nil
+}
+
+// switchLine is the first line of a session restarted on a new harness after a hand-off (D136).
+func (w *Watcher) switchLine(name, to string) string {
+	return fmt.Sprintf("🔀 aw moved you to %s. Read your hand-off in your notes (%s), "+
+		"then aw task mine and aw mail inbox, and continue where you left off.", to, w.notes(name))
 }
 
 // handoffLine is the first line of a session restarted for a hand-off (D131).

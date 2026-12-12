@@ -106,6 +106,7 @@ func TestHarnessKey(t *testing.T) {
 	}
 	h.a.input = []rune("claude-code claude-opus-5-5")
 	h.key(tea.KeyEnter)
+	h.keys("n") // D136: switch now
 	if h.f.count("harness reviewer claude-code claude-opus-5-5") != 1 {
 		t.Fatalf("calls = %v", h.f.calls)
 	}
@@ -115,5 +116,43 @@ func TestHarnessKey(t *testing.T) {
 	h.keys("h") // a fallback's suffix isn't part of the prefill
 	if got := string(h.a.input); got != "pi opus-5-5" {
 		t.Fatalf("prefill = %q", got)
+	}
+}
+
+// D136: for a running agent, h asks whether to hand off first: y asks for a hand-off, esc and
+// enter do nothing. A stopped agent is switched without asking.
+func TestHarnessKeyHandoff(t *testing.T) {
+	h := newH(t, 120, 30)
+	h.keys("jj") // reviewer, running
+	h.keys("h")
+	h.a.input = []rune("claude-code")
+	h.key(tea.KeyEnter)
+	if v := h.a.View(); !strings.Contains(v, "hand-off before switching") || !strings.Contains(v, "<y> Hand off first") ||
+		!strings.Contains(v, "<n> Switch now") {
+		t.Fatalf("no choice:\n%s", v)
+	}
+	h.key(tea.KeyEnter) // cancels
+	h.keys("h")
+	h.a.input = []rune("claude-code")
+	h.key(tea.KeyEsc) // leaves the prompt
+	if h.f.count("harness") != 0 {
+		t.Fatalf("cancelled, but calls = %v", h.f.calls)
+	}
+	h.keys("h")
+	h.a.input = []rune("claude-code")
+	h.key(tea.KeyEnter)
+	h.keys("y")
+	if h.f.count("harness-handoff reviewer claude-code") != 1 || h.f.count("harness reviewer") != 0 {
+		t.Fatalf("calls = %v", h.f.calls)
+	}
+	if !strings.Contains(h.a.View(), "asked for a hand-off, then moved to claude-code") {
+		t.Fatalf("view:\n%s", h.a.View())
+	}
+	h.keys("k") // builder-2, exited
+	h.keys("h")
+	h.a.input = []rune("pi")
+	h.key(tea.KeyEnter)
+	if h.f.count("harness builder-2 pi") != 1 {
+		t.Fatalf("stopped agent: calls = %v", h.f.calls)
 	}
 }
