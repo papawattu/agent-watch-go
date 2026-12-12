@@ -61,6 +61,17 @@ type Snapshot struct {
 	ConfigErr string
 	// Problems are the doctor's findings, worst first (D132): duplicate teams, a damaged state.
 	Problems []string
+	// Projects are the agent-watch projects on this machine, this one included (D134).
+	Projects []ProjectRow
+}
+
+// ProjectRow is one agent-watch project: one the user has used, or one with a team running.
+type ProjectRow struct {
+	Name, Root, Home string
+	Agents, Running  int // agents in its config, and how many of them are running
+	WatcherUp        bool
+	Current          bool   // the project the TUI is showing
+	Err              string // why it couldn't be read; it can't be switched to
 }
 
 // PersonaRow is one persona definition.
@@ -113,6 +124,8 @@ type Backend interface {
 	Edit(kind, name string) (*exec.Cmd, error)
 	// Loop runs kubectl-cox <args...> for a Loop and returns its output (D99).
 	Loop(ns, name string, args ...string) (string, error)
+	// Switch makes the backend show the project whose .aw is home (D134).
+	Switch(home string) error
 }
 
 // Outgoing is a new message from the human.

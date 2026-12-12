@@ -116,6 +116,11 @@ func (d Deps) load() (*project, error) {
 	if err != nil {
 		return nil, err
 	}
+	return d.loadHome(home)
+}
+
+// loadHome loads the project whose .aw is home, wherever the current directory is (D134).
+func (d Deps) loadHome(home string) (*project, error) {
 	ps, err := persona.Load(filepath.Join(home, "personas"))
 	if err != nil {
 		return nil, err

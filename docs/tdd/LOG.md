@@ -2943,3 +2943,24 @@ The gap: when a remote task's Loop fails, D118 blocks the task. When the human u
 - T4 TestTrustClaudeOutsideRootAndSymlink: a cwd outside the root trusts only that folder; the symlink is written through, not replaced.
 - T5 TestSpawnTrustsRootForClaude: two spawns mark the root once and mail the human once.
 - **Mutant caught:** noancestor (only the workspace itself is checked) fails T1 and T2.
+
+## Cycle 35: a project switcher in the TUI (D134)
+
+- **The request.** "how do I switch project?", then "add a project switcher to the tui". Before this, `aw tui` showed the project found from the current directory (or `$AW_HOME`), and switching meant quitting and `cd`.
+- **D134:**
+  - **(a) Which projects.** There are two sources. One is a list of `.aw` dirs in `$XDG_STATE_HOME/agent-watch/projects` (else `~/.local/state/agent-watch/projects`), added to by `aw init`, `aw up` and `aw tui`. The other is every `AW_HOME` of a running process, from the doctor's /proc scan, so a team started before this change is found too. A project whose `aw.toml` is gone isn't offered. The list is best effort: a lost write only means a stopped project isn't offered until it is next used.
+  - **(b) `:projects` (`:pj`)** shows NAME (`*` on the current one), AGENTS running/total, WATCHER and ROOT. A project that doesn't load shows why in red. It's re-read at most every 5s, like the doctor.
+  - **(c) enter switches.** `Backend.Switch(home)` loads that project and drops every cache of the old one (plans, usage, Loops, doctor findings). The new project's first snapshot is loaded before the screen changes: the first real run showed an empty `:agents` with `watcher: down` while coxswain's first load (which lists its Loops) ran. The UI then goes to `:agents` and says "switched to X". If that first load fails, the screen still moves to the new project and says why it's empty. Teams keep running; only the view changes. A failed switch leaves everything as it was.
+  - **(d) No stale data.** Each switch bumps a generation number, and a load that started before the switch is dropped when it lands. The backend's aw.toml reload now reloads the project it is showing, not the one in the current directory (`Deps.loadHome`).
+  - **Not changed:** the skin and `[ui]` options (favourites, default view) stay those of the project the TUI was opened in.
+
+### Tests
+- P1 TestProjectsView: `:projects` lists the projects, marks the current one with `*`, shows running/total and an unreadable project's error.
+- P2 TestProjectsSwitch: enter on another project calls Switch once, returns to `:agents` with the new project's agents and flashes "switched to".
+- P3 TestProjectsStaleLoadDropped: a loadedMsg from before the switch doesn't bring the old project back.
+- P4 TestProjectsNoSwitch: enter on the current project or an unreadable one doesn't switch; a failed Switch flashes and stays on `:projects`.
+- P5 TestProjectsSwitchLoadFails: a switch whose first load fails still shows the new project and the load error.
+- C1 TestProjectsKnown: `aw up` remembers a project (the list is removed after init); a project with a running aw process is found from AW_HOME without being remembered; one whose aw.toml is gone isn't listed; the current row has the right home and running count.
+- C2 TestProjectsSwitchBackend: after Switch, Load shows the other project and marks it current; an aw.toml change reloads that project, not the cwd's; a switch to a dir with no project fails and changes nothing.
+- **Mutants caught:** cwdreload (reload uses the current directory again) fails C2; nogen (stale loads applied) fails P3.
+- **Real run** (2026-12-12): `aw tui` in pixme listed `coxswain 8/9 up` (found from AW_HOME; it wasn't remembered) and `pixme * 8/8 up`; enter switched to coxswain.

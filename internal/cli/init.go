@@ -84,6 +84,7 @@ func initCmd(d Deps) *cobra.Command {
 					return err
 				}
 			}
+			d.remember(home) // D134
 			fmt.Fprintf(cmd.OutOrStdout(), "initialised %s\n  edit %s to change the team, personas/*.md to change roles\n  then: aw up\n",
 				home, filepath.Join(homeDir, configFile))
 			return nil

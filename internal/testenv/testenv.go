@@ -35,6 +35,8 @@ func RunIsolated(m *testing.M) int {
 	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	// D133: aw marks projects trusted in Claude Code's config; never the user's real one.
 	os.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
+	// D134: the projects list aw keeps for the TUI goes under the temp dir too.
+	os.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
 	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
 		os.Unsetenv(k)
 	}

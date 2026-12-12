@@ -37,6 +37,8 @@ type fake struct {
 	capErr  map[string]error
 	texts   map[string]string
 	calls   []string
+	// switchTo is the snapshot Load returns after a successful Switch (D134).
+	switchTo *Snapshot
 }
 
 func fixture() *fake {
@@ -64,6 +66,13 @@ func fixture() *fake {
 func (f *fake) Load() (Snapshot, error) {
 	f.calls = append(f.calls, "load")
 	return f.snap, f.loadErr
+}
+func (f *fake) Switch(home string) error {
+	f.calls = append(f.calls, "switch "+home)
+	if f.actErr == nil && f.switchTo != nil {
+		f.snap = *f.switchTo
+	}
+	return f.actErr
 }
 func (f *fake) Capture(a string, n int) (string, error) {
 	f.calls = append(f.calls, "capture "+a)

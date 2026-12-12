@@ -80,6 +80,8 @@ type App struct {
 	flash    string
 	flashBad bool
 	flashAt  time.Time
+
+	gen int // bumped by each project switch (D134)
 }
 
 type tickMsg struct{}
@@ -87,6 +89,16 @@ type tickMsg struct{}
 type loadedMsg struct {
 	snap Snapshot
 	err  error
+	gen  int // the project generation it was loaded in; a load from before a switch is dropped
+}
+
+// switchedMsg reports a project switch (D134), with the new project's first snapshot, so the
+// screen never shows an empty in-between state.
+type switchedMsg struct {
+	name    string
+	snap    Snapshot
+	err     error // the switch failed: nothing changed
+	loadErr error // the switch happened, but its first load failed
 }
 
 type attachedMsg struct{ err error }
@@ -134,9 +146,10 @@ func (a *App) tick() tea.Cmd {
 
 // load reads a snapshot off the UI goroutine (D24).
 func (a *App) load() tea.Cmd {
+	gen := a.gen
 	return func() tea.Msg {
 		s, err := a.b.Load()
-		return loadedMsg{snap: s, err: err}
+		return loadedMsg{snap: s, err: err, gen: gen}
 	}
 }
 
@@ -226,6 +239,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		return a, a.tick()
 	case loadedMsg:
+		if m.gen != a.gen {
+			return a, nil // loaded from the project before a switch
+		}
 		if m.err != nil {
 			a.flashError("load: " + m.err.Error())
 			return a, nil
@@ -254,6 +270,20 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.mode, a.form = normal, nil
 		a.setFlash(m.done, false)
 		return a, a.load()
+	case switchedMsg:
+		a.doing = ""
+		if m.err != nil {
+			a.flashError("switch: " + m.err.Error())
+			return a, nil
+		}
+		a.gen++
+		a.snap = m.snap
+		if m.loadErr != nil {
+			a.flashError("switched to " + m.name + ", but loading it failed: " + m.loadErr.Error())
+		} else {
+			a.setFlash("switched to "+m.name, false)
+		}
+		return a, a.reset(newTable(agentsRes, "", ""))
 	case actionMsg:
 		a.doing = ""
 		if m.err != nil {
@@ -451,6 +481,7 @@ var cmdList = []struct{ name, alias, help string }{
 	{"backlog", "bl", "open decisions, risks and deferred work"},
 	{"usage", "us", "token use and cost by agent, model or wake"},
 	{"loops", "lo", "coxswain Loops: phase, approval, PR"},
+	{"projects", "pj", "agent-watch projects on this machine; enter switches"},
 	{"quit", "q", "leave aw tui"},
 }
 
@@ -656,6 +687,8 @@ func (a *App) run(line string) tea.Cmd {
 		v = newTable(loopsRes, "", "")
 	case "usage", "us":
 		v = newTable(usageRes, "today", "")
+	case "projects", "pj":
+		v = newTable(projectsRes, "", "")
 	default:
 		a.flashError(fmt.Sprintf("unknown command %q", f[0]))
 		return nil

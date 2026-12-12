@@ -342,6 +342,7 @@ The TUI copies **k9s**. Each kind of thing (agents, mail, groups) is a full-scre
 | `:log` | All mail in time order, following new messages (like `kubectl get events -w`) | TIME, FROM → TO, SUBJECT | Message view |
 | `:groups` | Persona and custom groups | GROUP, MEMBERS | Agents filtered to that group |
 | `:nudges` | Queued and sent nudges | AGENT, STATE, MSGS, QUEUED, SENT | |
+| `:projects` | agent-watch projects on this machine (remembered by `aw init`/`aw up`/`aw tui`, or with an aw process running); enter switches (D134) | NAME, AGENTS, WATCHER, ROOT | |
 
 The **pane view** is the k9s *logs* view: the agent's tmux pane shown full screen, refreshed live, with ANSI colours. Keys: `f` stop/start following, `w` wrap lines, `/` search, `0-9` scrollback depth.
 

@@ -47,6 +47,9 @@ type tuiBackend struct {
 	// The doctor's findings, re-checked at most every doctorEvery (D132).
 	problems   []string
 	problemsAt time.Time
+	// The other projects on this machine, re-checked at most every doctorEvery (D134).
+	projects   []ui.ProjectRow
+	projectsAt time.Time
 }
 
 // doctorEvery: the doctor reads /proc, so the TUI doesn't run it on every refresh (D132).
@@ -58,10 +61,32 @@ func newTUIBackend(d Deps) (*tuiBackend, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &tuiBackend{d: d, p: p, plans: &plan.Scanner{Root: p.Root, Exclude: p.Config.Settings.PlansExclude, Now: d.Now},
-		usage: &usage.Reader{Prices: p.Config.Prices}}
-	b.cfgMod = b.configMod()
+	b := &tuiBackend{d: d}
+	b.use(p)
 	return b, nil
+}
+
+// use makes p the project the backend shows, dropping every cache of the last one (D134).
+func (b *tuiBackend) use(p *project) {
+	b.p = p
+	b.plans = &plan.Scanner{Root: p.Root, Exclude: p.Config.Settings.PlansExclude, Now: b.d.Now}
+	b.usage = &usage.Reader{Prices: p.Config.Prices}
+	b.loops, b.loopsErr, b.loopsAt = nil, "", time.Time{}
+	b.cfgErr, b.problems, b.problemsAt, b.projectsAt = "", nil, time.Time{}, time.Time{}
+	b.cfgMod = b.configMod()
+	b.d.remember(p.Home)
+}
+
+// Switch shows another project from now on (D134). Its teams keep running either way.
+func (b *tuiBackend) Switch(home string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	p, err := b.d.loadHome(home)
+	if err != nil {
+		return err
+	}
+	b.use(p)
+	return nil
 }
 
 func (b *tuiBackend) configMod() time.Time {
@@ -80,7 +105,7 @@ func (b *tuiBackend) reload() {
 		return
 	}
 	b.cfgMod = mod
-	p, err := b.d.load()
+	p, err := b.d.loadHome(b.p.Home) // the shown project, not the one in the current directory
 	if err != nil {
 		b.cfgErr = err.Error()
 		return
@@ -128,6 +153,10 @@ func (b *tuiBackend) Load() (ui.Snapshot, error) {
 		b.problems, b.problemsAt = p.problems(b.d), now
 	}
 	s.Problems = b.problems
+	if b.projectsAt.IsZero() || now.Sub(b.projectsAt) >= doctorEvery {
+		b.projects, b.projectsAt = b.d.projectRows(p.Home), now
+	}
+	s.Projects = b.projects
 	// D132: a damaged watcher state costs the nudge and alert columns, not the agent list.
 	if s.Nudges, err = b.nudgeRows(); err != nil {
 		s.Problems = append(s.Problems, "nudges not shown: "+err.Error())
